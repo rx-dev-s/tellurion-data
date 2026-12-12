@@ -120,6 +120,11 @@ func (r ConsistencyReport) Markdown() string {
 
 // AuditConsistency 按标的×交易日抽样比对湖与宽表两态的内容 hash。
 //
+// ⚠️ 未接线（E2 裁决，2026-12-12）：本仓当前**没有任何生产调用方**——一致性
+// 审计尚未挂到发布/巡检链路上。本函数与其单测只证明「比对逻辑本身正确」，
+// **不得**作为「一致性审计已生效」的关闭证据。接线点与重开条件见
+// tellurion-data `docs/TASKS.md` 的 E2 条目。
+//
 // 不一致时返回携带完整报告的错误（errors.Is 可判 ErrConsistencyMismatch）；
 // 报告本身始终返回，调用方可以据此落证据。配置/输入错误返回 ErrConsistencyConfig
 // 或 ErrConsistencyInput，不与「内容不一致」混为一谈。

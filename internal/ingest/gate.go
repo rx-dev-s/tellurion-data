@@ -267,6 +267,11 @@ func unitSuffix(unit string) string {
 // EvaluateQuality 按统一检查表判定一批数据：全通过返回 nil，任一项不合格返回
 // `*QualityGateError`（errors.Is 可判 `ErrQualityGate`）。
 //
+// ⚠️ 未接线（E2 裁决，2026-12-12）：本仓当前**没有任何生产调用方**——入库管线
+// 尚未在写库前调用它。本函数与其单测只证明「判定逻辑本身正确」，**不得**作为
+// 「入库质量门已生效」的关闭证据。接线点与重开条件见 tellurion-data
+// `docs/TASKS.md` 的 E2 条目。
+//
 // 检查表是唯一口径来源：本函数不持有任何阈值。表加项而 `QualityMetrics` 没跟上时
 // 直接报错（开发期错误），不让「新项默认通过」混过去。
 func EvaluateQuality(batch string, m QualityMetrics) error {

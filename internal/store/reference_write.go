@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 
 	"tellurion-data/internal/ingest"
@@ -362,7 +363,7 @@ func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCod
 	return written, nil
 }
 
-// UpsertFundamentals 按 `(ts_code, trade_date)` 覆盖财报可变列。
+// UpsertFundamentals 按 `(ts_code, trade_date)` 覆盖财报可变列，并保留修订版本。
 //
 // 为什么走参考数据语义而不是 `BulkInsert`：`market.stock_fundamentals` 是
 // C 集（可见性判据是生成列 `available_date = COALESCE(ann_date, trade_date)`，
@@ -370,8 +371,16 @@ func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCod
 // 回滚」会让一份更正永远写不进去。这里的口径是「后到者覆盖可变列」：
 // 新值非 NULL 才覆盖，NULL 保留旧值（源端某次没给不该擦掉上一轮写好的值）。
 //
-// `available_date` 是生成列，不出现在 INSERT 列表里。空 `ts_code` / 零报告期
-// 拒写：报告期是主键的一半，静默丢行等于让作业「成功但少数据」。
+// F5-a（2026-12-13）：内容真的变了才写，且每变一次：
+//   - 主表 `revision` + 1、`ingested_at` 刷新（同参数重跑逐字节不变，保持幂等）；
+//   - 向 `market.stock_fundamentals_revisions` 追加一份完整快照（append-only），
+//     供「按 as-of 重放更正前看到的报表」；
+//   - `first_announced` 只在第一次观测时落定，后续更正不覆盖——
+//     `available_date` 回答「当前版本何时可见」，`first_announced` 回答
+//     「这个报告期最早何时进入知识集」。
+//
+// `available_date` 是生成列，不出现在 INSERT/UPDATE 列表里。空 `ts_code` /
+// 零报告期拒写：报告期是主键的一半，静默丢行等于让作业「成功但少数据」。
 func (w *ReferenceWriter) UpsertFundamentals(ctx context.Context, rows []market.Fundamental) (int, error) {
 	if len(rows) == 0 {
 		return 0, nil
@@ -393,58 +402,199 @@ func (w *ReferenceWriter) UpsertFundamentals(ctx context.Context, rows []market.
 		}
 	}()
 
-	const stmt = `INSERT INTO %s AS f
+	mainTable := w.table("stock_fundamentals")
+	revisionTable := w.table("stock_fundamentals_revisions")
+	selectSQL := fmt.Sprintf(`SELECT ann_date, end_date, pe, pb, ps, roe, roa, debt_to_equity,
+			gross_margin, net_margin, revenue, net_profit, total_assets, total_liab,
+			revision, first_announced
+		FROM %s WHERE ts_code = $1 AND trade_date = $2 FOR UPDATE`, mainTable)
+	insertSQL := fmt.Sprintf(`INSERT INTO %s
 		(ts_code, trade_date, ann_date, end_date, pe, pb, ps, roe, roa, debt_to_equity,
-		 gross_margin, net_margin, revenue, net_profit, total_assets, total_liab)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-		ON CONFLICT (ts_code, trade_date) DO UPDATE SET
-			ann_date       = COALESCE(EXCLUDED.ann_date, f.ann_date),
-			end_date       = COALESCE(EXCLUDED.end_date, f.end_date),
-			pe             = COALESCE(EXCLUDED.pe, f.pe),
-			pb             = COALESCE(EXCLUDED.pb, f.pb),
-			ps             = COALESCE(EXCLUDED.ps, f.ps),
-			roe            = COALESCE(EXCLUDED.roe, f.roe),
-			roa            = COALESCE(EXCLUDED.roa, f.roa),
-			debt_to_equity = COALESCE(EXCLUDED.debt_to_equity, f.debt_to_equity),
-			gross_margin   = COALESCE(EXCLUDED.gross_margin, f.gross_margin),
-			net_margin     = COALESCE(EXCLUDED.net_margin, f.net_margin),
-			revenue        = COALESCE(EXCLUDED.revenue, f.revenue),
-			net_profit     = COALESCE(EXCLUDED.net_profit, f.net_profit),
-			total_assets   = COALESCE(EXCLUDED.total_assets, f.total_assets),
-			total_liab     = COALESCE(EXCLUDED.total_liab, f.total_liab)`
-	sql := fmt.Sprintf(stmt, w.table("stock_fundamentals"))
+		 gross_margin, net_margin, revenue, net_profit, total_assets, total_liab,
+		 revision, first_announced, ingested_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())`,
+		mainTable)
+	updateSQL := fmt.Sprintf(`UPDATE %s SET
+			ann_date = $3, end_date = $4, pe = $5, pb = $6, ps = $7, roe = $8, roa = $9,
+			debt_to_equity = $10, gross_margin = $11, net_margin = $12, revenue = $13,
+			net_profit = $14, total_assets = $15, total_liab = $16,
+			revision = $17, first_announced = $18, ingested_at = NOW()
+		WHERE ts_code = $1 AND trade_date = $2`, mainTable)
 
 	written := 0
 	for _, row := range rows {
-		tag, err := tx.Exec(ctx, sql,
-			row.Symbol,
-			utcDate(row.Date),
-			nullIfNilTime(row.AnnDate),
-			utcDate(row.Date),
-			row.PE,
-			row.PB,
-			row.PS,
-			row.ROE,
-			row.ROA,
-			row.DebtToEquity,
-			row.GrossMargin,
-			row.NetMargin,
-			row.Revenue,
-			row.NetProfit,
-			row.TotalAssets,
-			row.TotalLiab,
-		)
+		cur, revision, firstAnnounced, err := loadFundamentalForUpdate(ctx, tx, selectSQL, row)
+		if err != nil {
+			return 0, err
+		}
+		if cur != nil && fundamentalContentEqual(*cur, row) {
+			written++
+			continue
+		}
+		merged := mergeFundamental(cur, row)
+		nextRev := revision + 1
+		if cur == nil {
+			nextRev = 1
+		}
+		if firstAnnounced == nil {
+			firstAnnounced = merged.AnnDate
+			if firstAnnounced == nil {
+				firstAnnounced = &merged.Date
+			}
+		}
+		args := fundamentalArgs(row.Symbol, merged, nextRev, firstAnnounced)
+		if cur == nil {
+			_, err = tx.Exec(ctx, insertSQL, args...)
+		} else {
+			_, err = tx.Exec(ctx, updateSQL, args...)
+		}
 		if err != nil {
 			return 0, fmt.Errorf("store: upsert fundamentals %s/%s: %w",
 				row.Symbol, row.Date.Format("2006-01-02"), err)
 		}
-		written += int(tag.RowsAffected())
+		if err := insertFundamentalRevision(ctx, tx, revisionTable, row.Symbol, merged, nextRev, firstAnnounced); err != nil {
+			return 0, err
+		}
+		written++
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	committed = true
 	return written, nil
+}
+
+// loadFundamentalForUpdate 读当前行（主键锁）；不存在返回 (nil, 0, nil, nil)。
+func loadFundamentalForUpdate(ctx context.Context, tx WriteTx, sql string,
+	row market.Fundamental) (*market.Fundamental, int, *time.Time, error) {
+	var (
+		cur      market.Fundamental
+		annDate  *time.Time
+		endDate  *time.Time
+		revision int
+		firstAnn *time.Time
+	)
+	err := tx.QueryRow(ctx, sql, row.Symbol, utcDate(row.Date)).Scan(
+		&annDate, &endDate,
+		&cur.PE, &cur.PB, &cur.PS, &cur.ROE, &cur.ROA, &cur.DebtToEquity,
+		&cur.GrossMargin, &cur.NetMargin, &cur.Revenue, &cur.NetProfit,
+		&cur.TotalAssets, &cur.TotalLiab,
+		&revision, &firstAnn,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, nil, nil
+	}
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("store: load fundamentals %s/%s: %w",
+			row.Symbol, row.Date.Format("2006-01-02"), err)
+	}
+	cur.Symbol = row.Symbol
+	cur.Date = row.Date
+	cur.AnnDate = annDate
+	return &cur, revision, firstAnn, nil
+}
+
+// mergeFundamental 把「后到者只覆盖非 NULL 列」落成值语义（与主表 UPDATE 同口径）。
+func mergeFundamental(cur *market.Fundamental, next market.Fundamental) market.Fundamental {
+	if cur == nil {
+		return next
+	}
+	merged := *cur
+	merged.Date = next.Date
+	if next.AnnDate != nil {
+		merged.AnnDate = next.AnnDate
+	}
+	merge := func(dst **float64, src *float64) {
+		if src != nil {
+			*dst = src
+		}
+	}
+	merge(&merged.PE, next.PE)
+	merge(&merged.PB, next.PB)
+	merge(&merged.PS, next.PS)
+	merge(&merged.ROE, next.ROE)
+	merge(&merged.ROA, next.ROA)
+	merge(&merged.DebtToEquity, next.DebtToEquity)
+	merge(&merged.GrossMargin, next.GrossMargin)
+	merge(&merged.NetMargin, next.NetMargin)
+	merge(&merged.Revenue, next.Revenue)
+	merge(&merged.NetProfit, next.NetProfit)
+	merge(&merged.TotalAssets, next.TotalAssets)
+	merge(&merged.TotalLiab, next.TotalLiab)
+	return merged
+}
+
+// fundamentalContentEqual 判断「源端这次给的全是已有值」——同参数重跑不产生新版本。
+func fundamentalContentEqual(cur, next market.Fundamental) bool {
+	if !sameTimePtr(cur.AnnDate, next.AnnDate) {
+		return false
+	}
+	pairs := [][2]*float64{
+		{cur.PE, next.PE}, {cur.PB, next.PB}, {cur.PS, next.PS},
+		{cur.ROE, next.ROE}, {cur.ROA, next.ROA}, {cur.DebtToEquity, next.DebtToEquity},
+		{cur.GrossMargin, next.GrossMargin}, {cur.NetMargin, next.NetMargin},
+		{cur.Revenue, next.Revenue}, {cur.NetProfit, next.NetProfit},
+		{cur.TotalAssets, next.TotalAssets}, {cur.TotalLiab, next.TotalLiab},
+	}
+	for _, p := range pairs {
+		// next 为 nil 表示「这次没给」，不构成内容变更（COALESCE 会保留旧值）。
+		if p[1] == nil {
+			continue
+		}
+		if p[0] == nil || *p[0] != *p[1] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+func fundamentalArgs(symbol string, f market.Fundamental, revision int, firstAnnounced *time.Time) []any {
+	return []any{
+		symbol,
+		utcDate(f.Date),
+		nullIfNilTime(f.AnnDate),
+		utcDate(f.Date),
+		f.PE,
+		f.PB,
+		f.PS,
+		f.ROE,
+		f.ROA,
+		f.DebtToEquity,
+		f.GrossMargin,
+		f.NetMargin,
+		f.Revenue,
+		f.NetProfit,
+		f.TotalAssets,
+		f.TotalLiab,
+		revision,
+		nullIfNilTime(firstAnnounced),
+	}
+}
+
+// insertFundamentalRevision 追加一份完整快照（append-only 修订账本）。
+func insertFundamentalRevision(ctx context.Context, tx WriteTx, table string,
+	symbol string, f market.Fundamental, revision int, firstAnnounced *time.Time) error {
+	const stmt = `INSERT INTO %s
+		(ts_code, trade_date, revision, ann_date, end_date, pe, pb, ps, roe, roa,
+		 debt_to_equity, gross_margin, net_margin, revenue, net_profit,
+		 total_assets, total_liab, first_announced, ingested_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())`
+	args := fundamentalArgs(symbol, f, revision, firstAnnounced)
+	// 账本没有 revision 之前的占位：把 revision 插到 trade_date 之后。
+	ledgerArgs := append([]any{args[0], args[1], args[16]}, args[2:16]...)
+	ledgerArgs = append(ledgerArgs, args[17])
+	if _, err := tx.Exec(ctx, fmt.Sprintf(stmt, table), ledgerArgs...); err != nil {
+		return fmt.Errorf("store: append fundamentals revision %s/%s r%d: %w",
+			symbol, f.Date.Format("2006-01-02"), revision, err)
+	}
+	return nil
 }
 
 // DailyBasic 是 `market.daily_basic` 的行（store 侧镜像，与 `ingest.DailyBasic` 同形）。

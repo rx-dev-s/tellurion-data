@@ -412,6 +412,100 @@ func TestReferenceWriter_PG_UpsertFundamentalsKeepsAnnDateAndIsIdempotent(t *tes
 	assert.Equal(t, "2024-06-30", available.Format("2006-01-02"))
 }
 
+// F5-a 的真库腿：财报修订保留版本、首次披露时间与入库时点。
+//
+// 判据：
+//   - 首写 revision=1、first_announced=公告日；
+//   - 同参数重跑**不产生新版本**（revision / ingested_at / 账本行数都不变）；
+//   - 内容更正 ⇒ revision+1，first_announced 保持首次值，账本追加整行快照；
+//   - 按「第一次入库时点」做 as-of 查询能重放更正前看到的值。
+//
+// 去掉版本逻辑或把 ingested_at 改成每次刷新，本用例立刻红。
+func TestReferenceWriter_PG_UpsertFundamentalsKeepsRevisionLedger(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	period := time.Date(2024, 9, 30, 0, 0, 0, 0, time.UTC)
+	ann1 := time.Date(2024, 10, 25, 0, 0, 0, 0, time.UTC)
+	roe1 := 12.5
+	row := market.Fundamental{Symbol: "600036.SH", Date: period, AnnDate: &ann1, ROE: &roe1}
+
+	_, err = writer.UpsertFundamentals(ctx, []market.Fundamental{row})
+	require.NoError(t, err)
+
+	var (
+		revision       int
+		firstAnnounced *time.Time
+		firstIngested  time.Time
+	)
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT revision, first_announced, ingested_at FROM "+scratch+
+			".stock_fundamentals WHERE ts_code = '600036.SH' AND trade_date = $1", period).
+		Scan(&revision, &firstAnnounced, &firstIngested))
+	assert.Equal(t, 1, revision)
+	require.NotNil(t, firstAnnounced, "first_announced must be set on first write")
+	assert.Equal(t, "2024-10-25", firstAnnounced.Format("2006-01-02"))
+
+	// 同参数重跑：不产生新版本，ingested_at 不刷新，账本不涨。
+	_, err = writer.UpsertFundamentals(ctx, []market.Fundamental{row})
+	require.NoError(t, err)
+	var ingestedAfter time.Time
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT revision, ingested_at FROM "+scratch+
+			".stock_fundamentals WHERE ts_code = '600036.SH' AND trade_date = $1", period).
+		Scan(&revision, &ingestedAfter))
+	assert.Equal(t, 1, revision, "same-parameter rerun must not bump revision")
+	assert.True(t, ingestedAfter.Equal(firstIngested), "same-parameter rerun must not refresh ingested_at")
+
+	var ledger int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".stock_fundamentals_revisions").Scan(&ledger))
+	assert.Equal(t, 1, ledger, "only the first write appends a revision row")
+
+	// 更正：披露日与 roe 都变 ⇒ revision 2，first_announced 保持首次值。
+	ann2 := time.Date(2024, 11, 5, 0, 0, 0, 0, time.UTC)
+	roe2 := 11.0
+	_, err = writer.UpsertFundamentals(ctx, []market.Fundamental{{
+		Symbol: "600036.SH", Date: period, AnnDate: &ann2, ROE: &roe2,
+	}})
+	require.NoError(t, err)
+
+	var (
+		gotAnn   *time.Time
+		gotROE   *float64
+		gotFirst *time.Time
+	)
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT revision, ann_date, roe, first_announced FROM "+scratch+
+			".stock_fundamentals WHERE ts_code = '600036.SH' AND trade_date = $1", period).
+		Scan(&revision, &gotAnn, &gotROE, &gotFirst))
+	assert.Equal(t, 2, revision, "content change must bump revision")
+	require.NotNil(t, gotAnn)
+	assert.Equal(t, "2024-11-05", gotAnn.Format("2006-01-02"), "main row must carry the corrected ann_date")
+	require.NotNil(t, gotROE)
+	assert.InDelta(t, 11.0, *gotROE, 1e-9)
+	require.NotNil(t, gotFirst)
+	assert.Equal(t, "2024-10-25", gotFirst.Format("2006-01-02"),
+		"first_announced must stay at the first observed disclosure, not follow the correction")
+
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".stock_fundamentals_revisions").Scan(&ledger))
+	assert.Equal(t, 2, ledger, "correction must append one revision snapshot")
+
+	// as-of 重放：以第一次入库时点为准，看到的是更正前的 roe。
+	var replayROE *float64
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT roe FROM `+scratch+`.stock_fundamentals_revisions
+		 WHERE ts_code = '600036.SH' AND trade_date = $1 AND ingested_at <= $2
+		 ORDER BY revision DESC LIMIT 1`, period, firstIngested).Scan(&replayROE))
+	require.NotNil(t, replayROE)
+	assert.InDelta(t, 12.5, *replayROE, 1e-9,
+		"as-of replay at the first ingest must show the pre-correction value")
+}
+
 // 行情面估值的真库腿：`(ts_code, trade_date)` 复合主键去重、缺失列落 NULL
 // （nil≠0）、同参数重跑逐字节不变、后到者只覆盖非 NULL 列。
 func TestReferenceWriter_PG_UpsertDailyBasicIsIdempotentAndKeepsNulls(t *testing.T) {

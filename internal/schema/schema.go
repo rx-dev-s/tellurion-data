@@ -65,6 +65,7 @@ func TableNames() []string {
 		"market.share_unlock",
 		"market.splits",
 		"market.stock_fundamentals",
+		"market.stock_fundamentals_revisions",
 		"market.stock_sector_map",
 		"market.stocks",
 		"market.term_structure_points",

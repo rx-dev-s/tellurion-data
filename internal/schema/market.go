@@ -98,6 +98,45 @@ func MarketStatements() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_available
 			ON market.stock_fundamentals (ts_code, available_date DESC)`,
+		// F5-a（2026-12-13）：财报修订可追溯。
+		//   revision        同一 (ts_code, trade_date) 的第几次内容变更（首写 = 1）；
+		//   first_announced 该报告期**第一次**被观测到的公告日（后续更正不覆盖它，
+		//                   用来回答「这份报表最早何时可见」，available_date 只表示
+		//                   当前版本何时可见）；
+		//   ingested_at     当前版本写入本仓的时点。
+		// 主表仍是「最新版本」视图，核心读面零改动；历史版本在
+		// market.stock_fundamentals_revisions（append-only）。
+		`ALTER TABLE IF EXISTS market.stock_fundamentals ADD COLUMN IF NOT EXISTS revision INT NOT NULL DEFAULT 1`,
+		`ALTER TABLE IF EXISTS market.stock_fundamentals ADD COLUMN IF NOT EXISTS first_announced DATE`,
+		`ALTER TABLE IF EXISTS market.stock_fundamentals ADD COLUMN IF NOT EXISTS ingested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+
+		// 财报修订账本（append-only）：每次内容变更追加一整行快照，
+		// 供「按 as-of 重放更正前看到的报表」使用。不改主键、不改主表语义。
+		`CREATE TABLE IF NOT EXISTS market.stock_fundamentals_revisions (
+			ts_code VARCHAR(20) NOT NULL,
+			trade_date DATE NOT NULL,
+			revision INT NOT NULL,
+			ann_date DATE,
+			end_date DATE,
+			pe DOUBLE PRECISION,
+			pb DOUBLE PRECISION,
+			ps DOUBLE PRECISION,
+			roe DOUBLE PRECISION,
+			roa DOUBLE PRECISION,
+			debt_to_equity DOUBLE PRECISION,
+			gross_margin DOUBLE PRECISION,
+			net_margin DOUBLE PRECISION,
+			revenue DOUBLE PRECISION,
+			net_profit DOUBLE PRECISION,
+			total_assets DOUBLE PRECISION,
+			total_liab DOUBLE PRECISION,
+			available_date DATE GENERATED ALWAYS AS (COALESCE(ann_date, trade_date)) STORED,
+			first_announced DATE,
+			ingested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (ts_code, trade_date, revision)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_stock_fundamentals_revisions_asof
+			ON market.stock_fundamentals_revisions (ts_code, trade_date, ingested_at DESC)`,
 
 		// 分钟线
 		`CREATE TABLE IF NOT EXISTS market.ohlcv_minute (

@@ -49,6 +49,10 @@ var newTablesAllowlist = []string{
 	// market.universe_specs：2026-12-06 V3 M0 UniverseSpec 的不可变版本账，
 	// 建表即在 market；它从未在 public 存在过，写进 down.sql 会让回滚把登记账搬走。
 	"market.universe_specs",
+	// market.stock_fundamentals_revisions：2026-12-13 F5-a 的财报修订账本
+	// （append-only 快照，主表仍是最新版本），建表即在 market；
+	// 它从未在 public 存在过，写进 down.sql 会让回滚把修订历史搬走。
+	"market.stock_fundamentals_revisions",
 }
 
 // migrationScriptNames 是必须与 TableNames() 对账的三份 X1d 脚本。

@@ -92,10 +92,12 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 | `fundamentals_detail` | 基本面**逐字段行存 + PIT**（契约 C1，与宽表并存不复用） |
 
 > **宽表归属（2026-11-12，ADR-0012）**：`stock_fundamentals` 的**写点已收编到本仓**——物理表 `market.stock_fundamentals`（`internal/schema/market.go`），写者 `store.ReferenceWriter.UpsertFundamentals`（作业类型 `fundamentals`）。core `public.stock_fundamentals` 的写者随 `pkg/data` 退役、当前 0 行，**待 core 改读 `market.stock_fundamentals` 后退役**；`fundamentals_detail` 仍不归本仓。
+>
+> **修订版本（2026-12-13，F5-a）**：主表新增 `revision` / `first_announced` / `ingested_at` 三列，并新增 append-only 账本 `market.stock_fundamentals_revisions`（主键 `ts_code, trade_date, revision`）。同参数重跑不产生新版本（逐字节幂等）；内容变更才 `revision + 1` 并追加一份完整快照。`first_announced` 是该报告期**第一次**被观测到的公告日（不随后续更正漂移），`available_date` 只表示当前版本何时可见。保留策略：账本目前**不清理**（体量 = 变更次数），如需裁剪另立单并同步本节。
 
 ### 1.3 因子（不属本仓）
 
-> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张；2026-12-06 M0 `UniverseSpec` 登记账增至 34 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **34 张表**（`market` 30 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
+> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张；2026-12-06 M0 `UniverseSpec` 登记账增至 34 张；2026-12-13 F5-a 财报修订账本增至 35 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **35 张表**（`market` 31 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
 
 | 表 | 内容与今天的 owner |
 |---|---|
@@ -337,7 +339,8 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 | `market.stocks` | `store.ReferenceWriter.UpsertStocks`（作业类型 `stocks`，`ON CONFLICT (symbol)` upsert；**旁路点位闸门**；解析契约由 fixture 钉住，缺 `delist_date` 即拒写；含 `delist_date`，见 ADR-0009 决策二） | `GET /stocks`、`GET /api/v1/stocks/{symbol}`、`GET /api/v1/stocks/listing-windows`（上市/退市窗口，2026-11-12） |
 | `market.trading_calendar` | `store.ReferenceWriter.UpsertTradingDays`（作业类型 `trading_calendar`，`ON CONFLICT (trade_date)` upsert；缺 `is_open` 即拒写；**单交易日历**，混交易所批次拒写，`exchange` 仅 provenance，见 ADR-0009） | `GET /api/v1/trading/calendar` |
 | `market.index_constituents` | `store.ReferenceWriter.AdvanceIndexConstituents`（作业 `index_constituents`，最新一期增量推进）+ `ReplaceIndexConstituentHistory`（作业 `index_constituents_history`，多期差分后整段替换；口径见 §9.6） | `GET /index/{code}/constituents`（默认按时点、`?history=1` 全区间）、`GET /datasets/resolve` 的 universe 判定（`pit_eligible` 按覆盖区间自报） |
-| `market.stock_fundamentals` | `store.ReferenceWriter.UpsertFundamentals`（作业类型 `fundamentals`；取 Tushare `fina_indicator` 按**报告期**区间拉全，`ON CONFLICT (ts_code, trade_date)` upsert，后到者覆盖非 NULL 列；`available_date` 是生成列 `COALESCE(ann_date, trade_date)`，PIT 判据靠它，见 ADR-0012） | 本仓暂无读端点；待 core 把 `GetFundamentalsPIT*` 从 `public` 切到 `market`（2026-11-12 只报不改） |
+| `market.stock_fundamentals` | `store.ReferenceWriter.UpsertFundamentals`（作业类型 `fundamentals`；取 Tushare `fina_indicator` 按**报告期**区间拉全，按 `(ts_code, trade_date)` 后到者覆盖非 NULL 列；`available_date` 是生成列 `COALESCE(ann_date, trade_date)`，PIT 判据靠它，见 ADR-0012；**F5-a 起**主表另带 `revision` / `first_announced` / `ingested_at`，内容未变不刷新，见 §1.2 修订版本段） | 本仓暂无读端点；core 已改读 `market.stock_fundamentals`（F5-b） |
+| `market.stock_fundamentals_revisions` | 同上（F5-a，2026-12-13）：每次内容变更追加一份完整快照，append-only、无 UPDATE；同参数重跑不追加 | 本仓暂无读端点；按 `ingested_at` 做 as-of 重放由消费方直接查表 |
 | `market.daily_basic` | `store.ReferenceWriter.UpsertDailyBasic`（作业类型 `daily_basic`；取 Tushare `daily_basic` 按**交易日**区间逐票拉回，`ON CONFLICT (ts_code, trade_date)` upsert，后到者覆盖非 NULL 列；缺失字段落 NULL 不折 0；PIT 判据是 `trade_date`，见 ADR-0012 追加节） | 本仓暂无读端点；待 core 的 `value` 维度改读它（按 `trade_date` 对齐，`pe_ttm` 优先，2026-11-12 只报不改） |
 | `ingest.sync_jobs` | `internal/sync`（`PGStore`，11 条作业/排程端点） | 同左（`GET /api/sync/jobs*`） |
 | `ingest.sync_schedules` | 同上 | 同上 |

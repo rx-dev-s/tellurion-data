@@ -48,6 +48,14 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 				"normalize: Aggregate input bar[%d] (%s %s) declares %q, want %q",
 				i, b.Symbol, b.Date.Format(time.RFC3339), b.Frequency.String(), market.Freq1m.String())
 		}
+		// B3（2026-12-12）：聚合前校验输入可见性。读面的 ReadBars 对 NULL
+		// visible_at 不做过滤，会把零值原样带回；聚合再按 bucket 结束时间
+		// 赋一个「看起来合理」的可见时刻，缺失的 knowledge time 就被洗白了。
+		// 这里整批拒收，口径与 VisibleAsOf 一致。
+		if b.VisibleAt.IsZero() {
+			return nil, fmt.Errorf("%w: input %s %s (aggregate requires knowledge time on every child bar)",
+				ErrVisibleAtMissing, b.Symbol, b.Date.Format(time.RFC3339))
+		}
 	}
 	if len(bars) == 0 {
 		return nil, nil
@@ -71,6 +79,9 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 		// （partial sum 会把「不知道」伪装成一个偏小的确数）。
 		turnover      float64
 		turnoverKnown bool
+		// visibleAt 是桶内各子 bar 可见时间的**最大值**（B3）：晚到的成员
+		// 不能借用 bucket 的早可见时刻提前泄漏。
+		visibleAt time.Time
 	}
 	type bucketKey struct {
 		symbol string
@@ -100,6 +111,7 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 				volume:        b.Volume,
 				turnover:      valueOrZero(b.Turnover),
 				turnoverKnown: b.Turnover != nil,
+				visibleAt:     b.VisibleAt,
 			}
 			keys = append(keys, k)
 			continue
@@ -113,6 +125,9 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			a.low = b.Low
 		}
 		a.volume += b.Volume
+		if b.VisibleAt.After(a.visibleAt) {
+			a.visibleAt = b.VisibleAt
+		}
 		if b.Turnover == nil {
 			a.turnoverKnown = false
 			continue
@@ -141,14 +156,22 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			bar.Turnover = &sum
 		}
 		if target == market.Freq15m {
-			bar.VisibleAt = market.IntradayVisibleAt(k.start, bucketMinutes)
+			bar.VisibleAt = laterTime(market.IntradayVisibleAt(k.start, bucketMinutes), a.visibleAt)
 		} else {
-			bar.VisibleAt = market.DailyVisibleAt(k.start)
+			bar.VisibleAt = laterTime(market.DailyVisibleAt(k.start), a.visibleAt)
 		}
 		out = append(out, bar)
 	}
 	sortBars(out)
 	return out, nil
+}
+
+// laterTime 返回较晚者（B3：聚合 bar 不得比它的任何一个子 bar 更早可见）。
+func laterTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // valueOrZero 只用于**累加器初值**：nil 的贡献是 0，但「是否披露」由

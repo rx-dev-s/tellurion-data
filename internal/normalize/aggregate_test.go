@@ -85,9 +85,17 @@ func TestAggregate15m_DoesNotCrossLunchBreak(t *testing.T) {
 }
 
 func TestAggregate15m_ClosingMarksMergeIntoLastBucket(t *testing.T) {
+	// 收盘打点是**时点**（不是 11:30–11:31 的区间），它的 knowledge time 就是
+	// 收盘那一刻；minuteBar 的「起点 + 1 分钟」口径不适用于它（B3 起聚合
+	// bar 的可见时间取桶内最晚，直接沿用 helper 会把末桶推到 11:31）。
+	closeMark := func(h, m int) market.OHLCV {
+		b := minuteBar("600000.SH", sh(h, m, 0), 11, 12, 10, 11.5, 20, 200)
+		b.VisibleAt = sh(h, m, 0)
+		return b
+	}
 	bars := []market.OHLCV{
 		minuteBar("600000.SH", sh(11, 15, 0), 10, 11, 9, 10.5, 10, 100),
-		minuteBar("600000.SH", sh(11, 30, 0), 11, 12, 10, 11.5, 20, 200),
+		closeMark(11, 30),
 	}
 
 	got, err := Aggregate(bars, market.Freq15m)
@@ -99,7 +107,7 @@ func TestAggregate15m_ClosingMarksMergeIntoLastBucket(t *testing.T) {
 
 	dailyClose := []market.OHLCV{
 		minuteBar("600000.SH", sh(14, 45, 0), 10, 11, 9, 10.5, 10, 100),
-		minuteBar("600000.SH", sh(15, 0, 0), 11, 12, 10, 11.5, 20, 200),
+		closeMark(15, 0),
 	}
 	got, err = Aggregate(dailyClose, market.Freq15m)
 	require.NoError(t, err)
@@ -228,4 +236,19 @@ func TestSortBars_OrdersBySymbolThenDate(t *testing.T) {
 	require.True(t, bars[0].Date.Equal(sh(9, 30, 0)))
 	require.True(t, bars[1].Date.Equal(sh(9, 45, 0)))
 	require.Equal(t, "600001.SH", bars[2].Symbol)
+}
+
+// B3（backend-test-validity 修复计划）：缺 knowledge time 的分钟输入不得
+// 生成一条「有可见时间」的 15m bar。此前 Aggregate 不看输入 VisibleAt，
+// 直接按 bucket 结束时间赋一个可见时刻——缺 visible_at 的行就这样绕过了
+// PIT 闸门（读面 ReadBars 对 NULL visible_at 不做过滤，零值原样带回）。
+func TestAggregate15m_RejectsInputWithoutVisibleAt(t *testing.T) {
+	bar := minuteBar("600000.SH", sh(9, 30, 0), 10, 11, 9, 10.5, 10, 100)
+	bar.VisibleAt = time.Time{}
+
+	_, err := Aggregate([]market.OHLCV{bar}, market.Freq15m)
+	require.ErrorIs(t, err, ErrVisibleAtMissing)
+
+	_, err = Aggregate([]market.OHLCV{bar}, market.Freq1d)
+	require.ErrorIs(t, err, ErrVisibleAtMissing, "日聚合路径同样不得为缺失可见时间的输入兜底")
 }

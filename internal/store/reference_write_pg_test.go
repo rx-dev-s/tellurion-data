@@ -66,6 +66,80 @@ func TestReferenceWriter_PG_UpsertStocksOverwritesAndPreservesUnknowns(t *testin
 		"missing delist_date must not erase the stored value")
 }
 
+// 指数日线（2026-12-13 从 core 迁入）：同 (code, trade_date) 二次 upsert 覆盖
+// 必填列、不擦掉源端本轮没给的列（open/turnover），且不产生重复行。
+//
+// 为什么需要真库腿：`ON CONFLICT (code, trade_date)` 依赖 core Migration 057 的
+// 唯一约束真实存在、`COALESCE(EXCLUDED.x, d.x)` 的别名写法合法——单测只钉
+// 参数形状，SQL 只有真库能证明。
+func TestReferenceWriter_PG_UpsertIndexDailyIsIdempotentAndPreservesUnknowns(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	tradeDate := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	firstAsOf := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	open := 4010.1
+	turnover := 469911555007.8
+	written, err := writer.UpsertIndexDaily(ctx, []store.IndexDaily{{
+		Code:      "000300.SH",
+		TradeDate: tradeDate,
+		Open:      &open,
+		Close:     3989.7512,
+		Volume:    22779754100,
+		Turnover:  &turnover,
+		Source:    "tushare",
+		AsOf:      firstAsOf,
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, written)
+
+	// 第二轮：close / volume 变了；open / turnover 源端本轮没给。
+	secondAsOf := firstAsOf.Add(2 * time.Hour)
+	written, err = writer.UpsertIndexDaily(ctx, []store.IndexDaily{{
+		Code:      "000300.SH",
+		TradeDate: tradeDate,
+		Close:     3990.1234,
+		Volume:    22800000000,
+		Source:    "tushare",
+		AsOf:      secondAsOf,
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, written)
+
+	var closeV, volumeV float64
+	var storedOpen, storedTurnover *float64
+	var stampedAt time.Time
+	err = pool.QueryRow(ctx,
+		"SELECT close, volume, open, turnover, as_of FROM "+scratch+
+			".index_daily WHERE code = $1 AND trade_date = $2",
+		"000300.SH", tradeDate).Scan(&closeV, &volumeV, &storedOpen, &storedTurnover, &stampedAt)
+	require.NoError(t, err)
+	assert.Equal(t, 3990.1234, closeV, "close 必须被覆盖（NOT NULL 列）")
+	assert.Equal(t, 22800000000.0, volumeV, "volume 必须被覆盖（NOT NULL 列）")
+	require.NotNil(t, storedOpen, "源端本轮没给 open，不许擦掉上一轮的值")
+	assert.Equal(t, 4010.1, *storedOpen)
+	require.NotNil(t, storedTurnover, "源端本轮没给 turnover，不许擦掉上一轮的值")
+	assert.InDelta(t, 469911555007.8, *storedTurnover, 1e-3)
+	assert.True(t, stampedAt.Equal(secondAsOf), "as_of 反映最近一次写入")
+
+	var count int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_daily WHERE code = $1", "000300.SH").Scan(&count))
+	assert.Equal(t, 1, count, "upsert 不得产生重复行")
+
+	// 拒写：主键缺失 / 非有限值都必须响亮失败，且不落半行。
+	_, err = writer.UpsertIndexDaily(ctx, []store.IndexDaily{{TradeDate: tradeDate, Close: 1, Volume: 1, AsOf: secondAsOf}})
+	require.Error(t, err, "empty code must be rejected")
+	nan := math.NaN()
+	_, err = writer.UpsertIndexDaily(ctx, []store.IndexDaily{{
+		Code: "000300.SH", TradeDate: tradeDate, Close: nan, Volume: 1, AsOf: secondAsOf,
+	}})
+	require.Error(t, err, "non-finite close must be rejected")
+}
+
 func TestReferenceWriter_PG_UpsertTradingDaysOverwritesOpenFlag(t *testing.T) {
 	pool := pgPool(t)
 	scratch := scratchSchema(t, pool)

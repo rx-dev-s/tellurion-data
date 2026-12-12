@@ -52,6 +52,14 @@ func (stubTushareTransport) FetchDailyBasic(context.Context, string) ([]domain.M
 
 func (stubTushareTransport) ProbeDailyBasic(context.Context, string) error { return nil }
 
+func (stubTushareTransport) FetchIndexDaily(context.Context, string, string, string) ([]market.IndexDaily, error) {
+	return nil, nil
+}
+
+func (stubTushareTransport) ProbeIndexDaily(context.Context, string, string, string) error {
+	return nil
+}
+
 func (stubTushareTransport) FetchMoneyflowTiers(context.Context, string, string, string) ([]MoneyflowTiers, error) {
 	return nil, nil
 }

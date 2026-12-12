@@ -30,12 +30,12 @@ var aSetTables = []string{
 	"global_ohlcv",
 }
 
-// B 集：不加列，**明确承认现成列**（2 张）。`as_of` 就是这两条声明给的
+// B 集：不加列，**明确承认现成列**（3 张）。`as_of` 就是这几条声明给的
 // 可见锚点，再建一列 = 同表两个锚点、读方各挑一个。
 //
-// ⚠️ 这两张表**不走 BulkInsert**（写者在 core 的 daily_basic / macro 同步腿），
-// 挂在写入闸门上的判据拦不到它们 —— 覆盖面限制是 §6.2 点名的第一条，
-// 由 `docs/db-schema.md` §6.6 ③ 要求「每条都要有测试或显式豁免」。
+// ⚠️ 这几张表**不走 BulkInsert**（写面是各自的参考数据/同步腿），挂在写入
+// 闸门上的判据拦不到它们 —— 覆盖面限制是 §6.2 点名的第一条，由
+// `docs/db-schema.md` §6.6 ③ 要求「每条都要有测试或显式豁免」。
 var bSetTables = []struct {
 	Table string
 	// Anchor 是承载可见时刻的现成列。
@@ -45,6 +45,9 @@ var bSetTables = []struct {
 }{
 	{Table: "market_activity", Anchor: "as_of", DataType: "daily_basic"},
 	{Table: "quant.macro_series", Anchor: "as_of", DataType: "macro_series"},
+	// 指数日线（2026-12-13 从 core 迁入）：`as_of` 是取数时刻，写面走
+	// `index_daily` 参考数据腿（`store.ReferenceWriter.UpsertIndexDaily`）。
+	{Table: "index_daily", Anchor: "as_of", DataType: "index_daily"},
 }
 
 // cSetExemptions 是「明确在门外」的登记表（§6.2 C 集）。

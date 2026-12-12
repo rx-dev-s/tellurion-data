@@ -22,6 +22,7 @@ type fakeReferenceTransport struct {
 	fundBySymbol map[string][]market.Fundamental
 	dailyBasic   []ingest.DailyBasic
 	dbBySymbol   map[string][]ingest.DailyBasic
+	indexDaily   []market.IndexDaily
 	err          error
 
 	gotStockExchange string
@@ -38,6 +39,10 @@ type fakeReferenceTransport struct {
 	gotDBStart       string
 	gotDBEnd         string
 	dbSymbols        []string
+
+	gotIndexDailyCode  string
+	gotIndexDailyStart string
+	gotIndexDailyEnd   string
 }
 
 func (f *fakeReferenceTransport) FetchStocks(_ context.Context, exchange, listStatus string) ([]market.Stock, error) {
@@ -105,6 +110,7 @@ type fakeReferenceWriter struct {
 	advancedAt   time.Time
 	fundamentals []market.Fundamental
 	dailyBasic   []store.DailyBasic
+	indexDaily   []store.IndexDaily
 }
 
 func (f *fakeReferenceWriter) UpsertStocks(_ context.Context, stocks []market.Stock) (int, error) {
@@ -137,6 +143,22 @@ func (f *fakeReferenceWriter) UpsertFundamentals(_ context.Context, rows []marke
 
 func (f *fakeReferenceWriter) UpsertDailyBasic(_ context.Context, rows []store.DailyBasic) (int, error) {
 	f.dailyBasic = rows
+	return len(rows), nil
+}
+
+// FetchIndexDaily 记录参数并回放预置行（单指数取数，没有 per-symbol 分支）。
+func (f *fakeReferenceTransport) FetchIndexDaily(_ context.Context, tsCode, startDate, endDate string) ([]market.IndexDaily, error) {
+	f.gotIndexDailyCode = tsCode
+	f.gotIndexDailyStart = startDate
+	f.gotIndexDailyEnd = endDate
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.indexDaily, nil
+}
+
+func (f *fakeReferenceWriter) UpsertIndexDaily(_ context.Context, rows []store.IndexDaily) (int, error) {
+	f.indexDaily = rows
 	return len(rows), nil
 }
 
@@ -537,6 +559,114 @@ func TestReferenceRunner_FundamentalsRequiresSymbolsAndPeriod(t *testing.T) {
 			}
 			if len(tr.fundSymbols) != 0 {
 				t.Fatalf("invalid params must not fetch: %v", tr.fundSymbols)
+			}
+		})
+	}
+}
+
+// index_daily（2026-12-13 从 core 迁入）：单指数区间取数 → 写面，计数如实上报。
+func TestReferenceRunner_IndexDailyPersistsAndReportsCounts(t *testing.T) {
+	turnover := 469911555007.8
+	tr := &fakeReferenceTransport{indexDaily: []market.IndexDaily{
+		{
+			Code:      "000300.SH",
+			TradeDate: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+			Close:     3950.5,
+			Volume:    21000000000,
+			Turnover:  &turnover,
+			Source:    "tushare",
+			AsOf:      time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC),
+		},
+		{
+			Code:      "000300.SH",
+			TradeDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+			Close:     3989.7512,
+			Volume:    22779754100,
+			Source:    "tushare",
+			AsOf:      time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		},
+	}}
+	wr := &fakeReferenceWriter{}
+	runner := &ReferenceRunner{Transport: tr, Writer: wr}
+
+	res, err := runner.Execute(context.Background(), Job{
+		JobType: JobTypeIndexDaily,
+		Params: map[string]any{
+			"index_code": "000300.SH",
+			"start_date": "2026-12-01",
+			"end_date":   "2026-12-11",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if tr.gotIndexDailyCode != "000300.SH" {
+		t.Fatalf("index code = %q", tr.gotIndexDailyCode)
+	}
+	if tr.gotIndexDailyStart != "2026-12-01" || tr.gotIndexDailyEnd != "2026-12-11" {
+		t.Fatalf("range = %s..%s", tr.gotIndexDailyStart, tr.gotIndexDailyEnd)
+	}
+	if res.Fetched != 2 || res.Persisted != 2 || res.DataType != JobTypeIndexDaily {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(wr.indexDaily) != 2 {
+		t.Fatalf("writer rows = %+v", wr.indexDaily)
+	}
+	if wr.indexDaily[0].Close != 3950.5 || wr.indexDaily[0].Turnover == nil ||
+		*wr.indexDaily[0].Turnover != 469911555007.8 {
+		t.Fatalf("first row lost values: %+v", wr.indexDaily[0])
+	}
+	if wr.indexDaily[1].Turnover != nil {
+		t.Fatalf("missing turnover must stay nil (缺失≠0): %+v", wr.indexDaily[1])
+	}
+}
+
+// `ts_code` / `symbol` 是 `index_code` 的别名（作业参数容错），别名字面值也要认。
+func TestReferenceRunner_IndexDailyAcceptsCodeAliases(t *testing.T) {
+	for _, key := range []string{"ts_code", "symbol"} {
+		t.Run(key, func(t *testing.T) {
+			tr := &fakeReferenceTransport{}
+			runner := &ReferenceRunner{Transport: tr, Writer: &fakeReferenceWriter{}}
+			_, err := runner.Execute(context.Background(), Job{
+				JobType: JobTypeIndexDaily,
+				Params: map[string]any{
+					key:          "000905.SH",
+					"start_date": "2026-12-01",
+					"end_date":   "2026-12-11",
+				},
+			})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if tr.gotIndexDailyCode != "000905.SH" {
+				t.Fatalf("index code = %q, want alias %s to be honoured", tr.gotIndexDailyCode, key)
+			}
+		})
+	}
+}
+
+// index_daily：指数代码与交易日区间全部必填、跨度有上限；参数不合法时一次请求都不发。
+func TestReferenceRunner_IndexDailyRequiresCodeAndBoundedPeriod(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"no code", map[string]any{"start_date": "2026-12-01", "end_date": "2026-12-11"}},
+		{"blank code", map[string]any{"index_code": "  ", "start_date": "2026-12-01", "end_date": "2026-12-11"}},
+		{"no period", map[string]any{"index_code": "000300.SH"}},
+		{"reversed", map[string]any{"index_code": "000300.SH", "start_date": "2026-12-11", "end_date": "2026-12-01"}},
+		{"span over ceiling", map[string]any{"index_code": "000300.SH", "start_date": "2024-01-01", "end_date": "2026-12-11"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &fakeReferenceTransport{}
+			runner := &ReferenceRunner{Transport: tr, Writer: &fakeReferenceWriter{}}
+			_, err := runner.Execute(context.Background(), Job{JobType: JobTypeIndexDaily, Params: tc.params})
+			if !errors.Is(err, ErrInvalidParams) {
+				t.Fatalf("err = %v, want ErrInvalidParams", err)
+			}
+			if tr.gotIndexDailyCode != "" {
+				t.Fatalf("invalid params must not fetch: %q", tr.gotIndexDailyCode)
 			}
 		})
 	}

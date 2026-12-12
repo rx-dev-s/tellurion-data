@@ -231,6 +231,10 @@ func TestComposeRootWiresTheWriteFace(t *testing.T) {
 		// 会 503，而 core 的反代会把 503 原样透给证据页。
 		"store.NewEvidenceStore(store.PoolEvidenceDB(pool))",
 		"httpapi.WithEvidence(evidenceArchive)",
+		// 内置 connector 的读面（DATA-READ-SPEC-REGISTRY 的内置那一半）：
+		// 漏了 `store.BuiltinReadSpecs()`，`GET /declared/index_daily` 就是 404
+		// （内置 data_type 没有模块声明可派生）。
+		"store.NewDeclaredReader(st, append(assembly.ReadSpecs(registry), store.BuiltinReadSpecs()...))",
 		"go startEvidencePurgeWhenReady(jobCtx, &schemaReady, evidenceArchive, retentionDays)",
 		"httpapi.WithReadiness(readinessCheck(pool))",
 		// 作业层（X1c 的调度那一半）同样只在本跳接线：队列没挂上则

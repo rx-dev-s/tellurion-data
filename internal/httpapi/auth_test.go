@@ -138,6 +138,10 @@ func TestServedPolicyLegacyReadRoutes(t *testing.T) {
 // 唯一例外是**按归属裁决退役**的因子同步/派生面（2026-11-12）：ADR-037 把
 // 因子值归 core 按需求值，data 不出因子写面。退役条目不在此表的期望里，
 // 由 `TestFactorSyncPolicyIsRetired` 单独钉住「不许回流」。
+//
+// 另一条例外（2026-12-13）：`POST /sync/index-daily/:index_code` 随
+// `market.index_daily` 归属迁入一并删除——指数日线同步走作业层
+// `POST /api/sync/jobs`（`job_type=index_daily`），没有 per-resource 路由。
 func TestLegacyREV17PolicyIsVerbatim(t *testing.T) {
 	want := map[string]string{
 		// ReadOnlyPOST
@@ -154,7 +158,6 @@ func TestLegacyREV17PolicyIsVerbatim(t *testing.T) {
 		"POST /sync/calendar":                       "trader",
 		"POST /sync/sectors":                        "trader",
 		"POST /sync/index-constituents/:index_code": "trader",
-		"POST /sync/index-daily/:index_code":        "trader",
 		"POST /api/v1/cache/warm":                   "trader",
 	}
 	got := LegacyREV17Entries()

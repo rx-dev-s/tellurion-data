@@ -112,7 +112,7 @@ func New(reg *ingest.Registry, sink PointWriter, clock func() time.Time) (*Write
 	return &Writer{reg: reg, sink: sink, now: clock}, nil
 }
 
-// DeclarationsRegistry 建一个**只持声明**的注册表：17 个内置 connector 全部以
+// DeclarationsRegistry 建一个**只持声明**的注册表：18 个内置 connector 全部以
 // 「传输 = nil（该门 disabled）」登记，于是 `DeclarationFor` 可用而 `Fetch`
 // 不可用。
 //
@@ -122,12 +122,13 @@ func DeclarationsRegistry() (*ingest.Registry, error) {
 	return Registry(ingest.Transports{})
 }
 
-// Registry 用给定传输登记 17 个内置 connector。
+// Registry 用给定传输登记 18 个内置 connector。
 //
-// 17 = 12 个既有数据源（tushare / tushare_macro / tushare_moneyflow /
-// tushare_daily_basic / mootdx / eastmoney / eastmoney_sectors / eastmoney_toplist /
-// juchao / xueqiu / alpha_vantage / yahoo_finance）+ governance（D-19）+
-// options / convertible / futures / overseas 四个新资产声明面（D-16）。
+// 18 = 13 个既有数据源（tushare / tushare_macro / tushare_moneyflow /
+// tushare_daily_basic / tushare_index_daily / mootdx / eastmoney /
+// eastmoney_sectors / eastmoney_toplist / juchao / xueqiu / alpha_vantage /
+// yahoo_finance）+ governance（D-19）+ options / convertible / futures /
+// overseas 四个新资产声明面（D-16）。
 // 这个数字与 `internal/ingest/connectors.go` 的 `builtinSpecs()` 同源，
 // 改动要连同 `declaration_test.go` 的计数断言一起改。
 //
@@ -141,10 +142,10 @@ func Registry(transports ingest.Transports) (*ingest.Registry, error) {
 	return reg, nil
 }
 
-// Mount 用挂载计划装出**生产**注册表：17 个内置 connector + 所有已注册的
+// Mount 用挂载计划装出**生产**注册表：18 个内置 connector + 所有已注册的
 // 外部数据源模块，链顺序与启停由计划决定（ADR-0013）。
 //
-// 与 `Registry` 的分工：那条只装声明面（写端点与注册门测试用，17 个门固定）；
+// 与 `Registry` 的分工：那条只装声明面（写端点与注册门测试用，18 个门固定）；
 // 这条是作业面，新数据源经 `ingest.RegisterModule` + `DATA_SOURCES` 接入，
 // 不需要改这里、`ingest` 的链/闸门/ETL，也不需要改 `cmd/dataservice` 的装配。
 func Mount(transports ingest.Transports, cfg ingest.MountConfig) (*ingest.Registry, error) {

@@ -212,13 +212,17 @@ func TestPITSemantics(t *testing.T) {
 // 两条反证腿：① 表名必须出现在豁免/承认表里；② 不得出现在加列语句中。
 func TestBSet_RecognisesExistingAsOfAndNeverAddsAColumn(t *testing.T) {
 	anchors := BSetAnchors()
-	require.Len(t, anchors, 2)
+	require.Len(t, anchors, 3)
 	assert.Equal(t, "market_activity", anchors[0].Table)
 	assert.Equal(t, "as_of", anchors[0].Anchor)
 	assert.Equal(t, "daily_basic", anchors[0].DataType)
 	assert.Equal(t, "quant.macro_series", anchors[1].Table)
 	assert.Equal(t, "as_of", anchors[1].Anchor)
 	assert.Equal(t, "macro_series", anchors[1].DataType)
+	// 2026-12-13 归属迁移：`market.index_daily` 从 core 迁入本仓，锚点是 as_of。
+	assert.Equal(t, "index_daily", anchors[2].Table)
+	assert.Equal(t, "as_of", anchors[2].Anchor)
+	assert.Equal(t, "index_daily", anchors[2].DataType)
 
 	for _, s := range VisibleAtStatements() {
 		for _, b := range anchors {
@@ -236,17 +240,21 @@ func TestCSet_EveryExemptionCarriesAReason(t *testing.T) {
 
 	exempt := CSetExemptTables()
 	assert.Contains(t, exempt, "stock_fundamentals")
-	// ⑰（2026-11-10 施工）：`market.index_daily` 归 core，本仓已撤认领
-	//（DDL / TableNames / C 集三处同批删除）⇒ 它连「在门外」都不该登记，
-	// 否则等于宣称本仓仍对它有可见性口径。
+	// ⑰（2026-11-10 施工）之后、2026-12-13 归属迁移之前，`market.index_daily`
+	// 归 core，本仓连「在门外」都不登记。迁移后它进 **B 集**（as_of 锚点），
+	// 仍不在豁免表里——豁免是「门外」，B 集是「走自己的同步腿写」。
 	assert.NotContains(t, exempt, "market.index_daily")
 	assert.Contains(t, exempt, "ingest.raw")
 
-	// 三个集合互不重叠：同一张表既在门外又要加列，说明口径自相矛盾。
+	// 三个集合互不重叠：同一张表既在门外又要加列（或既在门外又承认 as_of），
+	// 说明口径自相矛盾。
 	for _, c := range exempt {
 		for _, a := range ASetTables() {
 			assert.NotEqual(t, c, "market."+a)
 			assert.NotEqual(t, c, a)
+		}
+		for _, b := range BSetAnchors() {
+			assert.NotEqual(t, c, b.Table, "%s 同时在 C 集与 B 集，口径矛盾", c)
 		}
 	}
 }
@@ -314,8 +322,9 @@ func TestTableNames_MatchCreateStatements(t *testing.T) {
 	// +market.share_pledge / +market.etf_shares）后为 32 张；同日 D-20 隔夜指标
 	// （+market.overnight_indicators）后为 33 张；2026-12-06 M0 UniverseSpec
 	// （+market.universe_specs）后为 34 张；2026-12-13 F5-a 财报修订账本
-	// （+market.stock_fundamentals_revisions）后为 35 张。
-	require.Len(t, TableNames(), 35)
+	// （+market.stock_fundamentals_revisions）后为 35 张；2026-12-13 归属迁移
+	// （+market.index_daily，从 core 接管）后为 36 张。
+	require.Len(t, TableNames(), 36)
 
 	declared := make(map[string]struct{})
 	for _, n := range TableNames() {
@@ -341,21 +350,56 @@ func TestTableNames_MatchCreateStatements(t *testing.T) {
 	}
 }
 
-// ⑰ 守卫：`market.index_daily` 的 DDL owner 是 core，本仓不建表、不登记。
+// ⑰ 守卫已**反转**（2026-12-13 归属迁移）：`market.index_daily` 的 DDL/写入/
+// 读面现由本仓接管，core 侧只读。
 //
-// 这不是「口径偏好」——core 与 data 两套 DDL 形状不同，**先建表者定形**：本仓的
-// `CREATE TABLE IF NOT EXISTS market.index_daily` 若在新库先跑，core 的建表会被
-// `IF NOT EXISTS` 静默跳过，之后 core 按自己的列集写就会失败。所以这里逐条扫本仓
-// statements，任何一条提到该表即红。
-func TestIndexDaily_IsNotOwnedByThisRepo(t *testing.T) {
+// 迁移后仍必须钉住两件事：
+//  1. 形状**逐列复刻** core 的 Migration 057（`id` + `UNIQUE (code, trade_date)`）：
+//     两仓的 `CREATE TABLE IF NOT EXISTS` 必须同形，否则先建表者定形、对方按
+//     另一套列集写就会失败；
+//  2. 它是 B 集（as_of 锚点），**不许**被顺手加一列 `visible_at`——同表两个
+//     锚点会漂。
+func TestIndexDaily_IsOwnedByThisRepo(t *testing.T) {
 	const table = "market.index_daily"
 
-	for _, n := range TableNames() {
-		assert.NotEqual(t, table, n, "⑰：TableNames() 不许登记 %s（owner = core）", table)
-	}
+	assert.Contains(t, TableNames(), table,
+		"2026-12-13 迁移后本仓拥有 %s（TableNames 必须登记）", table)
+
+	var create string
 	for _, s := range Statements() {
-		assert.NotContains(t, s, table, "⑰：本仓 DDL 不许建 %s（先建表者定形，owner = core）", table)
+		if strings.Contains(s, "CREATE TABLE IF NOT EXISTS "+table) {
+			create = s
+			break
+		}
 	}
+	if create == "" {
+		t.Fatalf("本仓 DDL 必须建 %s", table)
+	}
+	for _, want := range []string{
+		"id         BIGSERIAL       PRIMARY KEY",
+		"code       VARCHAR(20)     NOT NULL",
+		"trade_date DATE            NOT NULL",
+		"close      DOUBLE PRECISION NOT NULL",
+		"volume     DOUBLE PRECISION NOT NULL",
+		"source     VARCHAR(64)     NOT NULL",
+		"as_of      TIMESTAMPTZ     NOT NULL",
+		"UNIQUE (code, trade_date)",
+	} {
+		assert.Contains(t, create, want, "index_daily 的列形状必须与 core Migration 057 逐列一致：缺 %q", want)
+	}
+	for _, stmt := range Statements() {
+		if !strings.Contains(stmt, table) {
+			continue
+		}
+		assert.NotContains(t, stmt, "visible_at",
+			"index_daily 是 B 集（as_of 锚点），不许加 visible_at：%s", stmt)
+	}
+
+	// 索引必须与 core 同形（core 的读面按 code / trade_date 过滤）。
+	joined := strings.Join(Statements(), "\n")
+	assert.Contains(t, joined, "idx_market_index_daily_code")
+	assert.Contains(t, joined, "idx_market_index_daily_trade_date")
+
 	// 正向对照：本仓仍持有 schema 所有权，防「什么都没扫到」的假绿。
 	assert.Contains(t, TableNames(), "market.ohlcv_daily_qfq")
 }

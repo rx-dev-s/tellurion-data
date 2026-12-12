@@ -451,8 +451,10 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 	go startEvidencePurgeWhenReady(jobCtx, &schemaReady, evidenceArchive, retentionDays)
 
 	// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：形状来自模块的写面 + 读面声明，
-	// 本文件不再按 data_type 逐个接线。声明坏了是装配错误 ⇒ 拒绝启动。
-	declaredReader, declErr := store.NewDeclaredReader(st, assembly.ReadSpecs(registry))
+	// 内置 connector（如 `index_daily`）没有模块声明，由 `store.BuiltinReadSpecs()`
+	// 静态登记同一份可执行形状。本文件不再按 data_type 逐个接线。声明坏了是
+	// 装配错误 ⇒ 拒绝启动。
+	declaredReader, declErr := store.NewDeclaredReader(st, append(assembly.ReadSpecs(registry), store.BuiltinReadSpecs()...))
 	if declErr != nil {
 		stopJobs()
 		stopRetry()

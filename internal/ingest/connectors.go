@@ -6,7 +6,7 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/dataprotocol"
 )
 
-// 本文件是 17 个**内置** connector 的装配面，取代过渡期的 `Catalog()`
+// 本文件是 18 个**内置** connector 的装配面，取代过渡期的 `Catalog()`
 // 声明清单（`docs/TASKS.md` QT-40 已登记的「catalog 是过渡期双真相」）。
 //
 // 为什么删得掉：每条声明现在由 connector 自己的 `Declarations()` 提供
@@ -17,7 +17,7 @@ import (
 // 因此装配参数用 `Transports` 显式列出，nil 表示该门以 disabled 注册
 // （取数时跳过，启动不失败）。
 //
-// 2026-12-01 起（ADR-0013）：这 17 个 connector 只是**内置模块**的一份清单，
+// 2026-12-01 起（ADR-0013）：这 18 个 connector 只是**内置模块**的一份清单，
 // 与外部模块走同一个挂载面（`SourceModule` / `Mount`）。新增数据源不需要
 // 改本文件——注册一个模块并在 `DATA_SOURCES` 里挂载即可；本文件只在
 // 「新增内置 connector」（随二进制发布、无外部配置的一等源）时才动。
@@ -44,6 +44,10 @@ const (
 	DataTypeGlobalOHLCV = dataprotocol.DataTypeGlobalOHLCV
 	DataTypeMacro       = dataprotocol.DataTypeMacro
 	DataTypeDailyBasic  = dataprotocol.DataTypeDailyBasic
+	// DataTypeIndexDaily 是**指数日线**的 wire 取值。契约 `dataprotocol` 目前
+	// 还没有同名常量（2026-12-13 核对 v0.25.0）——本仓先在本地定义，升契时
+	// 收敛到 `dataprotocol.DataTypeIndexDaily`（取值逐字 `index_daily`）。
+	DataTypeIndexDaily = "index_daily"
 )
 
 // Transports 是 connector 依赖的传输实现集合。nil 字段 = 该门 disabled。
@@ -71,6 +75,7 @@ func builtinSpecs() []builtinSpec {
 		{"tushare_macro", func(t Transports) DataSourceAdapter { return NewTushareMacroAdapter(t.Tushare) }},
 		{"tushare_moneyflow", func(t Transports) DataSourceAdapter { return NewTushareMoneyflowAdapter(t.Tushare) }},
 		{"tushare_daily_basic", func(t Transports) DataSourceAdapter { return NewTushareDailyBasicAdapter(t.Tushare) }},
+		{"tushare_index_daily", func(t Transports) DataSourceAdapter { return NewTushareIndexDailyAdapter(t.Tushare) }},
 		{"mootdx", func(t Transports) DataSourceAdapter { return NewMootdxAdapter(t.Mootdx) }},
 		{"eastmoney", func(t Transports) DataSourceAdapter { return NewEastmoneyAdapter(t.Eastmoney) }},
 		{"eastmoney_sectors", func(t Transports) DataSourceAdapter { return NewEastmoneySectorsAdapter(t.Eastmoney) }},
@@ -90,7 +95,7 @@ func builtinSpecs() []builtinSpec {
 	}
 }
 
-// Connectors 返回 17 个内置 connector（每次调用返回新实例，防调用方改动内部状态）。
+// Connectors 返回 18 个内置 connector（每次调用返回新实例，防调用方改动内部状态）。
 //
 // 顺序即登记顺序；`Registry.Names()` 会按名字排序，因此这里的顺序只影响日志。
 func Connectors(t Transports) []DataSourceAdapter {
@@ -102,7 +107,7 @@ func Connectors(t Transports) []DataSourceAdapter {
 	return out
 }
 
-// ConnectorNames 返回 17 个内置 connector 的稳定名字（跨仓契约，改名会静默改变注册面）。
+// ConnectorNames 返回 18 个内置 connector 的稳定名字（跨仓契约，改名会静默改变注册面）。
 func ConnectorNames() []string {
 	specs := builtinSpecs()
 	out := make([]string, 0, len(specs))
@@ -113,7 +118,7 @@ func ConnectorNames() []string {
 	return out
 }
 
-// builtinModules 把 17 个内置 connector 表达成挂载面的模块。
+// builtinModules 把 18 个内置 connector 表达成挂载面的模块。
 //
 // 内置模块的工厂**不读** `MountSettings`：它们的传输由装配方经 `Transports`
 // 预建（`*tushare.Client` 的 token / 复权基准账本都在装配处注入，见
@@ -133,7 +138,7 @@ func builtinModules() []SourceModule {
 	return out
 }
 
-// RegisterConnectors 把 17 个内置 connector 装进注册表（任一被拒即返回错误，
+// RegisterConnectors 把 18 个内置 connector 装进注册表（任一被拒即返回错误，
 // 不跳过——漏声明的源必须让进程起不来，而不是静默少一个门）。
 //
 // 它是「只要声明面」的入口（`assembly.DeclarationsRegistry` 与注册门测试）；

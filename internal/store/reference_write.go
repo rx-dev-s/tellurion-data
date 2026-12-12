@@ -681,6 +681,125 @@ func (w *ReferenceWriter) UpsertDailyBasic(ctx context.Context, rows []DailyBasi
 	return written, nil
 }
 
+// UpsertIndexDaily 按 `(code, trade_date)` 覆盖指数日线行（2026-12-13 迁入）。
+//
+// 参考数据语义（同 `UpsertDailyBasic`）：后到者用非 NULL 覆盖可空列，NULL 保留
+// 旧值——源端某次没给 `amount` 不该把上一轮已写好的 `turnover` 擦掉；`close` /
+// `volume` 是 NOT NULL，直接覆盖。`source` / `as_of` 反映**最近一次写入**的
+// provenance 与观察时刻，一并刷新（本表没有 source 维度，唯一写者只有本仓的
+// tushare 腿）。
+//
+// 拒写（不静默丢行）：空 `code` / 零 `trade_date`（主键的一半）、`close` /
+// `volume` / 非 nil `turnover` 非有限值（NaN/±Inf 是源端脏值，写进去会污染
+// 整条指数序列）。
+func (w *ReferenceWriter) UpsertIndexDaily(ctx context.Context, rows []IndexDaily) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	for i, row := range rows {
+		if strings.TrimSpace(row.Code) == "" || row.TradeDate.IsZero() {
+			return 0, fmt.Errorf("store: index daily row %d has empty code or zero trade date", i)
+		}
+		if row.AsOf.IsZero() {
+			return 0, fmt.Errorf("store: index daily row %d (%s/%s) has zero as_of",
+				i, row.Code, row.TradeDate.Format("2006-01-02"))
+		}
+		if !finiteFloat(row.Close) || !finiteFloat(row.Volume) {
+			return 0, fmt.Errorf("store: index daily row %d (%s/%s) has non-finite close/volume",
+				i, row.Code, row.TradeDate.Format("2006-01-02"))
+		}
+		if row.Turnover != nil && !finiteFloat(*row.Turnover) {
+			return 0, fmt.Errorf("store: index daily row %d (%s/%s) has non-finite turnover",
+				i, row.Code, row.TradeDate.Format("2006-01-02"))
+		}
+	}
+
+	tx, err := w.db.BeginTx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+
+	const stmt = `INSERT INTO %s AS d
+		(code, trade_date, open, high, low, close, pre_close, change, pct_chg, volume, turnover, source, as_of)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (code, trade_date) DO UPDATE SET
+			open      = COALESCE(EXCLUDED.open, d.open),
+			high      = COALESCE(EXCLUDED.high, d.high),
+			low       = COALESCE(EXCLUDED.low, d.low),
+			close     = EXCLUDED.close,
+			pre_close = COALESCE(EXCLUDED.pre_close, d.pre_close),
+			change    = COALESCE(EXCLUDED.change, d.change),
+			pct_chg   = COALESCE(EXCLUDED.pct_chg, d.pct_chg),
+			volume    = EXCLUDED.volume,
+			turnover  = COALESCE(EXCLUDED.turnover, d.turnover),
+			source    = EXCLUDED.source,
+			as_of     = EXCLUDED.as_of`
+	sql := fmt.Sprintf(stmt, w.table("index_daily"))
+
+	written := 0
+	for _, row := range rows {
+		source := row.Source
+		if source == "" {
+			source = "tushare"
+		}
+		tag, err := tx.Exec(ctx, sql,
+			row.Code,
+			utcDate(row.TradeDate),
+			nullIfNilFloat(row.Open),
+			nullIfNilFloat(row.High),
+			nullIfNilFloat(row.Low),
+			row.Close,
+			nullIfNilFloat(row.PreClose),
+			nullIfNilFloat(row.Change),
+			nullIfNilFloat(row.PctChg),
+			row.Volume,
+			nullIfNilFloat(row.Turnover),
+			source,
+			row.AsOf.UTC(),
+		)
+		if err != nil {
+			return 0, fmt.Errorf("store: upsert index daily %s/%s: %w",
+				row.Code, row.TradeDate.Format("2006-01-02"), err)
+		}
+		written += int(tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	committed = true
+	return written, nil
+}
+
+// IndexDaily 是 `market.index_daily` 的行（store 侧镜像，字段与
+// `market.IndexDaily` 同形）。
+//
+// 与 `DailyBasic` 同一档：每个交易日一个截面（`as_of` 是可见锚点）。
+// `Close` / `Volume` 是 NOT NULL；`Turnover` 是指针（nil = 源端未披露，≠ 0）。
+type IndexDaily struct {
+	Code      string
+	TradeDate time.Time
+	Open      *float64
+	High      *float64
+	Low       *float64
+	Close     float64
+	PreClose  *float64
+	Change    *float64
+	PctChg    *float64
+	Volume    float64
+	Turnover  *float64
+	Source    string
+	AsOf      time.Time
+}
+
+// finiteFloat 判断 v 是有限值（排除 NaN / ±Inf）。
+func finiteFloat(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
 // normalizeExchange 把缺省/大小写差异折成 DDL CHECK 认可的取值。
 func normalizeExchange(exchange string) string {
 	exchange = strings.ToUpper(strings.TrimSpace(exchange))

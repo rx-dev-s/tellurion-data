@@ -67,10 +67,11 @@ func TestRegisteredModules_ReturnsSortedSnapshot(t *testing.T) {
 
 // 空配置 = 历史默认：全部内置 connector 登记，外部模块排在它们之后。
 //
-// 数是算出来的，不是凑出来的：12 个既有源（tushare/tushare_macro/tushare_moneyflow/
-// tushare_daily_basic/mootdx/eastmoney/eastmoney_sectors/eastmoney_toplist/juchao/
-// xueqiu/alpha_vantage/yahoo_finance）+ 1 个治理事件源 governance（D-19）
-// + 4 个新资产声明面 options/convertible/futures/overseas（D-16）= 17 个内置。
+// 数是算出来的，不是凑出来的：13 个既有源（tushare/tushare_macro/tushare_moneyflow/
+// tushare_daily_basic/tushare_index_daily/mootdx/eastmoney/eastmoney_sectors/
+// eastmoney_toplist/juchao/xueqiu/alpha_vantage/yahoo_finance）+ 1 个治理事件源
+// governance（D-19）+ 4 个新资产声明面 options/convertible/futures/overseas（D-16）
+// = 18 个内置。
 func TestMount_DefaultOrderKeepsBuiltinsFirst(t *testing.T) {
 	isolateModules(t)
 
@@ -79,7 +80,7 @@ func TestMount_DefaultOrderKeepsBuiltinsFirst(t *testing.T) {
 
 	reg, err := Mount(Transports{}, MountConfig{})
 	require.NoError(t, err)
-	assert.Len(t, reg.Names(), 18, "17 个内置 + 1 个外部模块")
+	assert.Len(t, reg.Names(), 19, "18 个内置 + 1 个外部模块")
 	assert.Equal(t, []string{"tushare", "mootdx", "second_source"}, reg.Chains()[DataTypeOHLCDaily],
 		"未配置优先级的模块排在注册顺序之后")
 }

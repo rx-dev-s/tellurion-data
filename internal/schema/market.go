@@ -436,6 +436,41 @@ func MarketStatements() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_market_activity_trade_date ON market.market_activity (trade_date)`,
 
+		// 指数日线（2026-12-13 归属迁移：DDL/写入/读面由本仓接管）。
+		//
+		// 形状**逐列复刻** core 的 Migration 057（`tellurion:pkg/storage/postgres.go`
+		// 只读参考）：先建表者定形，两仓的 `CREATE TABLE IF NOT EXISTS` 必须完全
+		// 一致，否则谁先跑谁把对方静默跳过、之后按另一套列集写就失败。
+		// 保留 `id` + `UNIQUE (code, trade_date)`：core 的读面按显式列取数、
+		// 不依赖 `id`，但既有库上这两样已经在，删/改都不是幂等 DDL。
+		//
+		// 单位沿用规范层口径：volume **股**、turnover **CNY**（源侧 tushare
+		// `index_daily` 的 vol 是手、amount 是千元，换算在传输边界完成）。
+		// 缺失≠0：除 `close` / `volume` 外数值列可空，NULL = 上游未发布。
+		// `as_of` 是本表的可见锚点（B 集，见 `visible_at.go`），不另建 visible_at。
+		`CREATE TABLE IF NOT EXISTS market.index_daily (
+			id         BIGSERIAL       PRIMARY KEY,
+			code       VARCHAR(20)     NOT NULL,
+			trade_date DATE            NOT NULL,
+			open       DOUBLE PRECISION,
+			high       DOUBLE PRECISION,
+			low        DOUBLE PRECISION,
+			close      DOUBLE PRECISION NOT NULL,
+			pre_close  DOUBLE PRECISION,
+			change     DOUBLE PRECISION,
+			pct_chg    DOUBLE PRECISION,
+			volume     DOUBLE PRECISION NOT NULL,
+			turnover   DOUBLE PRECISION,
+			source     VARCHAR(64)     NOT NULL,
+			as_of      TIMESTAMPTZ     NOT NULL,
+			CONSTRAINT market_index_daily_identity_present CHECK (
+				btrim(code) <> '' AND btrim(source) <> ''
+			),
+			UNIQUE (code, trade_date)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_market_index_daily_trade_date ON market.index_daily (trade_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_market_index_daily_code ON market.index_daily (code)`,
+
 		// ── 现有资产宽度补项（D-15 / `I-V16.P2`）────────────────────────────
 		//
 		// 四类「两融 / 解禁 / 质押 / ETF 份额」各一张表，列形状对齐上游端点

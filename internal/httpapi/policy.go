@@ -125,8 +125,12 @@ var legacyREV17 = map[string]kithttp.Rule{
 	"POST /sync/calendar":                       {Roles: []string{"trader", "admin"}},
 	"POST /sync/sectors":                        {Roles: []string{"trader", "admin"}},
 	"POST /sync/index-constituents/:index_code": {Roles: []string{"trader", "admin"}},
-	"POST /sync/index-daily/:index_code":        {Roles: []string{"trader", "admin"}},
-	"POST /api/v1/cache/warm":                   {Roles: []string{"trader", "admin"}},
+	// `POST /sync/index-daily/:index_code` 已删除（2026-12-13）：指数日线迁入
+	// 本仓后，同步走作业层 `POST /api/sync/jobs`（`job_type=index_daily`），
+	// 不再有 per-resource 同步入口——一条「权限表有、路由表无」的僵尸条目
+	// 只会让运维照着文档去撞 404。守卫 `TestLegacyREV17PolicyIsVerbatim`
+	// 的期望集合同批收窄，钉住它不再回来。
+	"POST /api/v1/cache/warm": {Roles: []string{"trader", "admin"}},
 }
 
 // ServedPolicyEntries 返回实际生效的策略表副本（守卫测试用）。

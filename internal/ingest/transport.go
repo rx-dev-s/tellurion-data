@@ -47,6 +47,12 @@ type TushareTransport interface {
 	// ProbeDailyBasic 是只取不落的连通性探针。
 	ProbeDailyBasic(ctx context.Context, date string) error
 
+	// FetchIndexDaily 取单只指数区间日线（volume 股 / turnover CNY 由实现换算；
+	// 缺失数值列 nil，不折 0）。
+	FetchIndexDaily(ctx context.Context, tsCode, startDate, endDate string) ([]market.IndexDaily, error)
+	// ProbeIndexDaily 是只取不落的连通性探针。
+	ProbeIndexDaily(ctx context.Context, tsCode, startDate, endDate string) error
+
 	// FetchMoneyflowTiers 取某票区间的分档成交额净额。
 	FetchMoneyflowTiers(ctx context.Context, symbol, startDate, endDate string) ([]MoneyflowTiers, error)
 	// ProbeMoneyflow 是只取不落的连通性探针。

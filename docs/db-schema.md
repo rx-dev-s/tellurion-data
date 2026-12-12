@@ -1,13 +1,13 @@
 ---
 status: active
-last-verified: 2026-12-06
-verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.universe_specs`（不可变版本账，主键 `(universe_id, version)` + `content_hash` 唯一；`canonical TEXT` 为内容真源，派生列 `registration_mode/evidence_eligibility/pit_assertion` 由库层 CHECK 钉在 `retrospective_replay/research_only/not_asserted`），`TableNames()` 33 → 34，新增 §1.9 与 §9.1 一行；此前：2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnight_indicators`（`usd_cnh` / `us10y` / `a50` / `vix`，`source` 参与身份），`TableNames()` 32 → 33，新增 §1.8 与 §9.2 一行（⏸ 零写者）；盘前三态口径归 `internal/ingest/overnight.go`（海外一律「未覆盖」，ADR-049 D5）；此前：2026-12-01 D-15（数据宽度补项）落地：新增 `market.margin_trading` / `market.share_unlock` / `market.share_pledge` / `market.etf_shares` 四表与 `market.daily_basic` 三列（`total_share` / `float_share` / `free_share`，幂等 `ADD COLUMN`），`TableNames()` 28 → 32，新增 §1.7 与 §9.2 四行（⏸ 零写者），宽度矩阵见 `reports/v2/E-V16-1/width-matrix.csv`；此前：2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
+last-verified: 2026-12-13
+verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/schema/market.go`，复刻 core Migration 057 形状：`id BIGSERIAL` 主键 + `UNIQUE (code, trade_date)`，`close`/`volume`/`source`/`as_of` NOT NULL）、唯一写者（`store.ReferenceWriter.UpsertIndexDaily`，作业 `index_daily`）与读面（`GET /declared/index_daily`）归本仓，`TableNames()` 35 → 36（`market` 32 + `ingest` 4），index_daily 登记进 `internal/schema/visible_at.go` 的 B 集（`as_of` 锚点、无 `visible_at`）；2026-12-13 首灌 000300.SH / 000001.SH / 399006.SZ 各 133 根日线（2026-06-01..2026-12-11），与 tushare 逐值对账一致，core `GET /api/market/index` 本地 SQL 读同一表已非空；原裁决 ⑰ 归 core 的历史见 §7/§9.3，core 侧收尾（删旧 DDL/写函数/⑰ 守卫与撤销 ODR）属跨仓另立 task。此前：2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.universe_specs`（不可变版本账，主键 `(universe_id, version)` + `content_hash` 唯一；`canonical TEXT` 为内容真源，派生列 `registration_mode/evidence_eligibility/pit_assertion` 由库层 CHECK 钉在 `retrospective_replay/research_only/not_asserted`），`TableNames()` 33 → 34，新增 §1.9 与 §9.1 一行；此前：2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnight_indicators`（`usd_cnh` / `us10y` / `a50` / `vix`，`source` 参与身份），`TableNames()` 32 → 33，新增 §1.8 与 §9.2 一行（⏸ 零写者）；盘前三态口径归 `internal/ingest/overnight.go`（海外一律「未覆盖」，ADR-049 D5）；此前：2026-12-01 D-15（数据宽度补项）落地：新增 `market.margin_trading` / `market.share_unlock` / `market.share_pledge` / `market.etf_shares` 四表与 `market.daily_basic` 三列（`total_share` / `float_share` / `free_share`，幂等 `ADD COLUMN`），`TableNames()` 28 → 32，新增 §1.7 与 §9.2 四行（⏸ 零写者），宽度矩阵见 `reports/v2/E-V16-1/width-matrix.csv`；此前：2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
 ---
 
 # DB Schema — tellurion-data
 
 > **所有权声明**：本仓**拥有 `market` 与 `ingest` 两个 schema 的 DDL**，是这两组表的唯一写者。其他仓（core / agent / analytics / strategy）只经 API 读。
-> **唯一例外（裁决 ⑰，2026-11-10 已施工）**：`market.index_daily` 的 DDL 与写权都在 core（`tellurion:pkg/storage/index_daily.go`），本仓**不建表、不登记、不认领**（两套 DDL 形状不同，先建表者定形）。
+> **`market.index_daily` 已于 2026-12-13 迁入本仓**：DDL（`internal/schema/market.go`，复刻 core Migration 057 形状）、唯一写者（`store.ReferenceWriter.UpsertIndexDaily`，作业 `index_daily`）与读面（`GET /declared/index_daily`）都归本仓；原「裁决 ⑰ 归 core」的历史见 §7 与 §9.3。core 侧收尾（删旧 DDL / `pkg/storage/index_daily.go` 写函数 / `internal/repoguard` 的 ⑰ 例外守卫，以及撤销裁决 ⑰ 的 ODR）属跨仓另立 task，本文件不写成「已删」。
 > 上级依据：`tellurion:docs/design/qt-decoupling/data-service-contract-and-ownership.md` §1 —— **DDL 只有一个 owner**，同一个 PG 实例、每服务一个 schema，将来拆库是"按 schema 搬走"而不是重写。
 > 本文件是本仓表结构的**唯一真相源**：代码里的建表语句与它不一致时，**改代码**；要改表结构，先改本文件（结构级变更还要立 ADR）。
 
@@ -24,7 +24,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 | `ohlcv_minute` | 分钟线 |
 | `ohlcv_daily_qfq` | 前复权日线（派生表） |
 | `adjust_baseline_changes` | 复权基准账本（**append-only**，ADR-0011）：每个 symbol 的基准日/基准因子 + 变更历史（`previous_*`、`reason`）。qfq 的基准由它固定，不随取数窗口漂移 |
-| `market.index_daily` | 指数日线（**已是 `market.` 前缀**；**owner = core，本仓不认领**，见 §7） |
+| `market.index_daily` | 指数日线（**2026-12-13 起 owner = 本仓**：DDL 在 `internal/schema/market.go`，锚点 `as_of`（B 集，无 `visible_at`），来源 tushare `index_daily`；原裁决 ⑰ 归 core 的历史见 §7） |
 | `dividends` / `splits` | 分红 / 拆股（公司行为） |
 | `trading_calendar` | 交易日历 |
 | `stocks` | 标的（内外部代码映射；含 `delist_date`，供历史票池 / survivorship 过滤） |
@@ -97,7 +97,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 ### 1.3 因子（不属本仓）
 
-> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张；2026-12-06 M0 `UniverseSpec` 登记账增至 34 张；2026-12-13 F5-a 财报修订账本增至 35 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **35 张表**（`market` 31 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
+> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张；2026-12-06 M0 `UniverseSpec` 登记账增至 34 张；2026-12-13 F5-a 财报修订账本增至 35 张；同日 `market.index_daily` 迁入增至 36 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **36 张表**（`market` 32 + `ingest` 4；2026-12-13 +1 为 `market.index_daily`），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
 
 | 表 | 内容与今天的 owner |
 |---|---|
@@ -134,7 +134,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 **红线**：`market` / `ingest` 只有本仓写；出现第二个写者 = 边界已腐化。
 
-> **✅ 2026-11-10 终局（取代 2026-10-25 的过渡口径）**：core 的数据面写点在 `a96d836`（2026-11-08）随 `pkg/data` / `cmd/data` 整体删除而**归零**（`pkg/storage/ohlcv.go` / `sector.go` / `ingest_raw.go` / `stocks.go` / `calendar.go` 均已删除）；core 非测试代码对 `market.*` / `ingest.*` 的写点只剩裁决 ⑰ 显式留给 core 的 `market.index_daily`（`pkg/storage/index_daily.go`），它不属本仓 22 张表。物理 `SET SCHEMA` 已于 2026-11-10 在本机实例执行（22 表、`public` 归零、`verify.sql` 22/22），详见 §9 与 `docs/archive/x1d-local-replay-2026-11-10.md`。判点数仍以 grep 为准（§9.4 给出可复跑的 grep 口径）。
+> **✅ 2026-11-10 终局（取代 2026-10-25 的过渡口径）**：core 的数据面写点在 `a96d836`（2026-11-08）随 `pkg/data` / `cmd/data` 整体删除而**归零**（`pkg/storage/ohlcv.go` / `sector.go` / `ingest_raw.go` / `stocks.go` / `calendar.go` 均已删除）；core 非测试代码对 `market.*` / `ingest.*` 的写点只剩裁决 ⑰ 显式留给 core 的 `market.index_daily`（`pkg/storage/index_daily.go`），它不属本仓 22 张表（**2026-12-13 已迁入本仓，见 §9.3**）。物理 `SET SCHEMA` 已于 2026-11-10 在本机实例执行（22 表、`public` 归零、`verify.sql` 22/22），详见 §9 与 `docs/archive/x1d-local-replay-2026-11-10.md`。判点数仍以 grep 为准（§9.4 给出可复跑的 grep 口径）。
 
 > **迁移不是改名**：X1d 的头号目标是"单一写者"，不是"统一前缀"。今天多数表无前缀（落默认 schema），搬进 `market` 要动所有读方 —— 分批进行，每批都要过对拍。
 
@@ -163,7 +163,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 **X1d 起（2026-10-24）**：`market` / `ingest` 两个 schema 的 DDL 归属已落到本仓 `internal/schema`（`Statements()` / `VisibleAtStatements()` / `BackfillStatements()`）。执行机制沿用 core 式 ①：有序幂等语句数组 + 启动时执行，不引入迁移库。
 
-- **目标态（2026-11-10 已达成）**：本仓的数组是唯一真相；core 的内联数组已随 `a96d836`（2026-11-08）删除（core 只剩自己拥有的 `stock_fundamentals` / `market.index_daily` 等），双份过渡状态结束。
+- **目标态（2026-11-10 已达成）**：本仓的数组是唯一真相；core 的内联数组已随 `a96d836`（2026-11-08）删除（core 只剩自己拥有的 `stock_fundamentals`（`market.index_daily` 已于 2026-12-13 迁入本仓，见 §9.3）等，双份过渡状态结束。
 - **不许做的**：在本仓数组里静默 `ALTER TABLE ... SET SCHEMA`（§1 注：迁移不是改名）；也不许把 `visible_at` 直接写进 `CREATE TABLE`（列必须走独立的加列腿，否则目标侧与今天侧的列会各自长出来）。
 - **X1d 物理搬迁脚本（2026-11-10）**：`migrations/0001_x1d_set_schema.sql`（另有 `.down.sql` / `.verify.sql`），单事务、幂等；目标空壳可删，**目标副本有行即报错中止**（绝不静默合并）。22 张表的清单与 `schema.TableNames()` 由 `TestMigrationTableListMatchesSchema` 钉住（三份脚本都要对得上；2026-11-12 新增的 `market.adjust_baseline_changes` 在 `public` 侧无前身，脚本对它按「不存在即 skip」处理）。它**不进** `Statements()`——迁移是运维动作，不是建表。演练（Docker PostgreSQL 16.15）：22 表搬迁、`public` 归零、探针行保留、非空冲突整体回滚（`public` 仍 22 表）、重跑 22 条 skip、`down` 还原 22 表且行数不变。**本地系统实例已执行（2026-11-10）**：系统 PostgreSQL 16.15（服务 `postgresql-x64-16`，`127.0.0.1:5432`）修复 `pg_hba.conf` 的 UTF-8 BOM 后启动；`tellurion` 库按删除前清单 DROP + 重建 → 68 条 DDL / 22 张表 → `0001` 22 条 skip → `verify.sql` 22/22 `ok`、`public_state` 全空 → 回填 12 条（空表 0 行、哨兵 12）→ 幂等复跑 + `-tags backfill` 套件全 PASS。取证见 `docs/archive/system-pg-init-2026-11-10.md`。**仍未做**：任何远端/生产实例零动作（按约定执行者是运维）。
 
@@ -207,8 +207,8 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 | 集 | 成员 | 处理 | 为什么 |
 |---|---|---|---|
 | **A · 加列**（12 张） | `ohlcv_daily_qfq`、`ohlcv_minute`、`realtime_quote`、`capital_flow`、`sectors`、`stock_sector_map`、`top_list`、`limit_up_pool`、`announcements`、`news`、`hot_search`、`global_ohlcv` | `ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ`（可空，先不 NOT NULL） | 经 connector→`Normalizer`→`BulkInsert` 落库，且表里**没有**语义等价的现成列 |
-| **B · 不加列，承认现成列**（2 张） | `market_activity`（`daily_basic`）、`quant.macro_series`（`macro_series`） | 两表都已有 `as_of` 列，且该列就是 B 集登记的可见锚点（`internal/schema/visible_at.go:46-47`）⇒ 目标契约里它们的 `visible_at` **等于** `as_of`，再建一列 = 同表两个锚点，读方各挑一个。**理由订正（2026-12-01，W1 出口复核 5）**：原文「两条声明给的锚点都是 `as_of`」与实现不符——`macro_series` 的声明确是 `VisibleField: "as_of"`（`internal/ingest/declarations_tushare_macro.go:15`），但 `daily_basic` 的声明是 `VisibleField: "trade_date"` + `VisibleAfterClose`（`internal/ingest/declarations_tushare_daily_basic.go:9-14`，adapter 注释同述 `internal/ingest/tushare_daily_basic_adapter.go:20-25`），其可见时刻 = 交易日 15:00（contracts `market.DailyVisibleAt`），由 `as_of` 承载同一时刻。**结论不变（仍不加列）**；**待证点**：`market_activity` 今天零写者（§9.2 ⏸），`as_of` 的取值口径没有写者证据，写入腿落地时必须断言 `as_of = market.DailyVisibleAt(trade_date)`，否则「同表两个锚点」的前提不成立。原引 core `declarations.go:83` 已失效（core `pkg/data` 已迁出，2026-11-30 订正），不再作依据 | ⚠️ 但这两张表**不走 `BulkInsert`**（写腿原在 core 的 daily_basic / macro 同步腿（Migration 056 / 050），2026-11-30 订正后 `market_activity` 已零写者（§9.2 ⏸）；两条都不在 `NewTableMapper()` 的 13 个映射值里）⇒ 挂在 `ValidatePoints` 上的门**拦不到它们**。要么把它们纳入 mapper 面，要么给这两条路径各写一次执法点——**不许默认"门已覆盖全部声明源"**，这是本节最大的覆盖面限制 |
-| **C · 明确在门外** | `stock_fundamentals`（见 6.3 单列）、`trading_calendar`、`stocks`、`index_constituents`、`dividends`、`splits`、因子族全部、`ingest.raw`、`sync_jobs`/`sync_schedules`/`data_migrations`、其余 `quant.*` / `research.*` | 本次不加列 | 逐个理由不同：`trading_calendar` 是 `calendar_hash` 的输入不是观测数据流；`index_constituents` 的前视风险在**成分变更时点**，归 resolve 的 `as_of` 语义（对表 D 组）；因子族的值来自计算而非 connector 声明，可见性由 `dataset_snapshot_hash` 承担。**`market.index_daily` 已不在本集合（2026-11-10）**：裁决 ⑰ 把 owner 判给 core，本仓连 DDL 与写权都不认领，登记「在门外」等于仍宣称对它有一份可见性口径 ⇒ C 集条目、DDL、`TableNames()` 条目三处同批删除 |
+| **B · 不加列，承认现成列**（3 张） | `market_activity`（`daily_basic`）、`quant.macro_series`（`macro_series`）、`index_daily`（`index_daily`，2026-12-13 迁入本仓） | 两表都已有 `as_of` 列，且该列就是 B 集登记的可见锚点（`internal/schema/visible_at.go:46-47`）⇒ 目标契约里它们的 `visible_at` **等于** `as_of`，再建一列 = 同表两个锚点，读方各挑一个。**理由订正（2026-12-01，W1 出口复核 5）**：原文「两条声明给的锚点都是 `as_of`」与实现不符——`macro_series` 的声明确是 `VisibleField: "as_of"`（`internal/ingest/declarations_tushare_macro.go:15`），但 `daily_basic` 的声明是 `VisibleField: "trade_date"` + `VisibleAfterClose`（`internal/ingest/declarations_tushare_daily_basic.go:9-14`，adapter 注释同述 `internal/ingest/tushare_daily_basic_adapter.go:20-25`），其可见时刻 = 交易日 15:00（contracts `market.DailyVisibleAt`），由 `as_of` 承载同一时刻。**结论不变（仍不加列）**；**待证点**：`market_activity` 今天零写者（§9.2 ⏸），`as_of` 的取值口径没有写者证据，写入腿落地时必须断言 `as_of = market.DailyVisibleAt(trade_date)`，否则「同表两个锚点」的前提不成立。原引 core `declarations.go:83` 已失效（core `pkg/data` 已迁出，2026-11-30 订正），不再作依据 | ⚠️ 但这两张表**不走 `BulkInsert`**（写腿原在 core 的 daily_basic / macro 同步腿（Migration 056 / 050），2026-11-30 订正后 `market_activity` 已零写者（§9.2 ⏸）；两条都不在 `NewTableMapper()` 的 13 个映射值里）⇒ 挂在 `ValidatePoints` 上的门**拦不到它们**。要么把它们纳入 mapper 面，要么给这两条路径各写一次执法点——**不许默认"门已覆盖全部声明源"**，这是本节最大的覆盖面限制 |
+| **C · 明确在门外** | `stock_fundamentals`（见 6.3 单列）、`trading_calendar`、`stocks`、`index_constituents`、`dividends`、`splits`、因子族全部、`ingest.raw`、`sync_jobs`/`sync_schedules`/`data_migrations`、其余 `quant.*` / `research.*` | 本次不加列 | 逐个理由不同：`trading_calendar` 是 `calendar_hash` 的输入不是观测数据流；`index_constituents` 的前视风险在**成分变更时点**，归 resolve 的 `as_of` 语义（对表 D 组）；因子族的值来自计算而非 connector 声明，可见性由 `dataset_snapshot_hash` 承担。**`market.index_daily` 已于 2026-12-13 迁回本仓并登记为 B 集**（锚点 `as_of`、无 `visible_at`，见 `internal/schema/visible_at.go` 的 `bSetTables`）；不再按 C 集单列，原「裁决 ⑰ 归 core」的豁免已随迁移失效 |
 
 ### 6.3 重算规则（输入 = 15 个契约 wire `data_type` 的 `TimeSemantics` + `VisibleField`；D-16 的 4 个前向类型只有声明、不落库，不参与本节回填）
 
@@ -251,7 +251,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 ### 6.6 验收（可机械执行）
 
-1. A 集 12 张表都有 `visible_at` 列且可空；B 集 2 张表的 `as_of` 在文档与协议里被**明确承认为** `visible_at`（不是"看起来像"）。
+1. A 集 12 张表都有 `visible_at` 列且可空；B 集 3 张表（`market_activity` / `quant.macro_series` / `index_daily`）的 `as_of` 在文档与协议里被**明确承认为** `visible_at`（不是"看起来像"）。
 2. 造一条 `ann_date` 为 NULL 的财报行走 `BulkInsert` ⇒ **拒收**，错误报文点名 `ann_date`。破坏验证的**第二条腿**：把执法判据换成 `available_date IS NOT NULL` 之后，这条测试**必须仍然红**——它若变绿，说明判据被偷换成了那个永不为 NULL 的生成列，即 6.3 点名的假护栏，本节作废。⚠️ **现状（2026-10-24）**：`fundamentals` 属 C 集，写面在 `specFor` 处以 `ErrWriteTableNotInASet` 拒写（早于锚点校验）⇒ 这条判据的落点是 fundamentals 自己的同步腿，**不在 `BulkInsert` 上**；不许用「写面拒了」冒充「锚点判据已生效」。写面的覆盖面由 A 集 spec 复核（`TestWriteSpecs_MatchASetAndConnectorTypes`）与 B 集拒写用例（`TestWriter_RejectsTablesOutsideASet`）钉住。
 3. 覆盖面要如实登记：B 集与 C 集里「门拦不到」的每一条，都要有一条测试或一条显式豁免，**不许靠"门在 ETL 上"这句话默认全覆盖**。
 4. **已落的测试证据（2026-10-24，G4）**：整批拒收 —— `TestWriter_RejectsWholeBatchWithoutVisibleAt`、`TestETLProcess_MissingVisibleAnchorRejectsWholeBatchWithoutWriting`、PG 腿 `TestPG_BulkInsert_RejectsBatchWithoutVisibleAt`；B 集拒写 —— `TestWriter_RejectsTablesOutsideASet`、PG 腿 `TestPG_BulkInsert_RejectsBSetType`；同 hash 重写 —— `TestWriter_SameContentRewriteIsNoOp` / `TestPG_BulkInsert_IsIdempotentOnSameContent`，异内容 —— `TestWriter_DifferentContentFailsLoudAndRollsBack` / `TestPG_BulkInsert_ConflictingContentRollsBackWholeBatch`。**破坏验证**：把 `store.BulkInsert` 的 `VisibleAt` 判空短路（`if false && …`）⇒ 整批拒收用例红；逐字节还原后绿（SHA256 一致）。
@@ -286,7 +286,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 | `splits` | `tellurion:pkg/storage/cache.go:499`（`SaveSplitBatch`） | **补写者** | 同上 |
 | `trading_calendar` | `tellurion:pkg/storage/calendar.go:21`（`SaveTradingCalendarEntry`）、`:43`（`SaveTradingCalendarBatch`） | **补写者** | 按 §6.2 属 C 集：它是 `calendar_hash` 的输入、不是观测流，**不补 `visible_at`**；补写者不等于加列 |
 | `index_constituents` | ~~`tellurion:pkg/storage/cache.go:383`（`SaveIndexConstituentBatch`）~~ | ✅ **已接管（2026-11-12，DATA-INDEX-CONSTITUENTS；2026-11-30 补历史区间，`DATA-INDEX-CONSTITUENTS-HISTORY`）** | 写者 = `store.ReferenceWriter.AdvanceIndexConstituents`（作业 `index_constituents`，最新一期快照增量推进）+ `ReplaceIndexConstituentHistory`（作业 `index_constituents_history`，多期快照差分后整段替换）；口径与 PIT 边界见 §9.6 |
-| `market.index_daily` | `tellurion:pkg/storage/index_daily.go:31`（`saveIndexDailySQL`） | **显式声明「只由 core 写，本仓不拥有」** | 裁决 ⑰ 明定归 core（`tellurion:docs/design/qt-decoupling/cross-repo-decision-record-2026-10-25.md` ⑰）。**2026-11-10 已施工**：本仓 DDL、`TableNames()` 条目、C 集豁免三处删除，并加守卫 `TestIndexDaily_IsNotOwnedByThisRepo`（本仓 statements 出现该表即红）——从「建表但不认领写权」收紧为「连表都不建」，因为两套 DDL 形状不同、先建表者定形 |
+| `market.index_daily` | ~~`tellurion:pkg/storage/index_daily.go:31`（`saveIndexDailySQL`）~~ | ✅ **已接管（2026-12-13，`DATA-INDEX-DAILY-MIGRATION`）** | 本仓拥有：DDL 在 `internal/schema/market.go`（复刻 core Migration 057 形状），写者 `store.ReferenceWriter.UpsertIndexDaily`（作业 `index_daily`），读面 `GET /declared/index_daily`。原裁决 ⑰（归 core）已随迁移失效；core 侧删旧 DDL / 写函数 / `internal/repoguard` 的 ⑰ 例外守卫，以及撤销裁决 ⑰ 的 ODR，属跨仓另立 task |
 | `market_activity` | `tellurion:pkg/storage/market_activity.go:35`（`saveMarketActivitySQL`） | **补写者** | B 集：写者是 core 的 `daily_basic` 同步腿（不经 `BulkInsert`）；收编那条腿时由本仓补写者接管 |
 | `ingest.raw` | ~~`tellurion:pkg/storage/ingest_raw.go:62`（`SaveRawIngest`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-12，ADR-0010）** | 本仓 `store.EvidenceStore` 独占写读（`POST /api/ingest/raw` / `GET /api/evidence[/{content_hash}]`）；落库前脱敏、保留期清理见 §9.5；core 只做读反代 |
 | `sync_jobs` | ~~`tellurion:pkg/storage/sync_jobs.go:15`（`CreateSyncJob`）、`:107`（`UpdateSyncJobIfStatus`）、`:173`（`DeleteSyncJob`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-10，X1c）** | 本仓 `internal/sync.NewPGStore` 独占读写（`FOR UPDATE SKIP LOCKED` 领取、`FinishJob` 写终态）；`/api/sync/jobs*` 是唯一入口 |
@@ -302,7 +302,7 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 1. **出厂值是 `market`**：`deploy/compose.yaml` 的 `DATA_MARKET_SCHEMA: market`；`cmd/dataservice/main.go` 只把它交给 `store.Options.MarketSchema`。
 2. **它只决定本仓 SQL 的表名前缀，不决定 DDL 落点**：`applySchema` 固定执行 `schema.Statements()`，`market` / `ingest` 是 DDL 里的字面量；空值在 `internal/store` 的标识符拼装处回落为 `public`（注释写明是兼容 D4 之前的过渡值）。
-3. ~~core 用裸表名写、core 仓内没有 `search_path` ⇒ 落 `public.*`~~ **（2026-11-08 起不再成立）**：core 的数据面写点已随 `a96d836` 全部删除；本机实例 2026-11-10 已执行 `SET SCHEMA`，`public` 侧 22 张同名表归零。今天 `DATA_MARKET_SCHEMA=market` 与 core 之间只剩 `market.index_daily`（裁决 ⑰：core 自带 schema 前缀，DDL 也在 core，本仓不建不读）。`ingest.raw` 在 core 侧零写点，本仓的归档面于 2026-11-12 落地（ADR-0010，见 §9.5）。
+3. ~~core 用裸表名写、core 仓内没有 `search_path` ⇒ 落 `public.*`~~ **（2026-11-08 起不再成立）**：core 的数据面写点已随 `a96d836` 全部删除；本机实例 2026-11-10 已执行 `SET SCHEMA`，`public` 侧 22 张同名表归零。今天 `DATA_MARKET_SCHEMA=market` 与 core 之间只剩 `market.index_daily`（裁决 ⑰：core 自带 schema 前缀，DDL 也在 core，本仓不建不读；**2026-12-13 该表已迁入本仓，见 §9.3**，core 侧收尾属跨仓另立 task）。`ingest.raw` 在 core 侧零写点，本仓的归档面于 2026-11-12 落地（ADR-0010，见 §9.5）。
 
 **物理 `SET SCHEMA` 搬迁的前置 = core 停写**（不是「本仓 DDL 先建好」）：
 
@@ -314,9 +314,9 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 
 ## 9. 逐表 writer / reader 清单（SVC-DATA-G3 ③，2026-11-10）
 
-> **表名口径** = `internal/schema.TableNames()` 的 **34 张**（`market` 30 + `ingest` 4）。
+> **表名口径** = `internal/schema.TableNames()` 的 **36 张**（`market` 32 + `ingest` 4；2026-12-13 +1 为 `market.index_daily`）。
 > **取证方式**：本仓写者/读方逐条点名 `internal/store`、`internal/sync`、`internal/schema` 的 SQL 常量与端口实现；core 侧实测
-> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`，**不属本仓 34 张**）。
+> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`；**2026-12-13 已迁入本仓**，core 侧旧写函数待另一 task 删除，见 §7）。
 > core `cmd/data` / `pkg/data` 已于 `a96d836`（2026-11-08）整体删除；`Test-Path cmd/data` / `Test-Path pkg/data` 均为 False。
 
 ### 9.1 有本仓写者的表（22 张）
@@ -369,20 +369,24 @@ verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.uni
 > `market.index_constituents` 已于 2026-11-12 移出本表（重开 `DATA-INDEX-CONSTITUENTS`；2026-11-30 起写者为 `AdvanceIndexConstituents` + `ReplaceIndexConstituentHistory`，见 §9.1 与 §9.6）。
 > `ingest.raw` 已移出本表：2026-11-12 起由本仓证据归档面接管（ADR-0010，见 §9.1 与 §9.5）。
 
-### 9.3 与本仓相关但不属 33 张的一张表
+### 9.3 `market.index_daily` 已迁入本仓（2026-12-13，`DATA-INDEX-DAILY-MIGRATION`）
 
-| 表 | 归属 | 写者 | 本仓读方 |
-|---|---|---|---|
-| `market.index_daily` | **core**（DDL 与读写都在 core，裁决 ⑰） | core `pkg/storage/index_daily.go:31` | 无（本仓不建、不读） |
+`market.index_daily` 已于 **2026-12-13** 迁入本仓（`DATA-INDEX-DAILY-MIGRATION`）：
+
+- **DDL**：`internal/schema/market.go`（复刻 core Migration 057 形状：`id BIGSERIAL` 主键 + `UNIQUE (code, trade_date)`，`close` / `volume` / `source` / `as_of` NOT NULL，其余可空），已登记进 `schema.TableNames()` 与 `visible_at.go` 的 B 集（`as_of` 锚点、无 `visible_at`）。
+- **写者**：`store.ReferenceWriter.UpsertIndexDaily`（作业 `index_daily`；取数 `tushare.Client.FetchIndexDaily`，链路 `internal/sync/reference.go` 的 `syncIndexDaily`）。
+- **读面**：`GET /declared/index_daily`（`internal/store/declared_builtin.go` 的 `BuiltinReadSpecs`，`trade_date` 区间 + `as_of` PIT，被挡行计入 `dropped_by_pit`）。
+- **单位**：`volume` = 股（源 `vol` 手 ×100，round）、`turnover` = CNY（源 `amount` 千元 ×1000，不 round），缺失≠0。
+- **core 侧收尾（未做，跨仓另立 task）**：core 仍保留自有 Migration 057 DDL、`pkg/storage/index_daily.go` 的 `SaveIndexDailyBatch` 写函数与 `internal/repoguard` 的 ⑰ 例外守卫；撤销裁决 ⑰ 需在 `tellurion-docs` 记一条 ODR。core `GET /api/market/index` 现用本地 SQL 读同一张表（已非空）。
 
 > **`stock_fundamentals` 已移出本节（2026-11-12，ADR-0012）**：写点原先随 core `pkg/data` 退役归零、`public.stock_fundamentals` 实测 0 行。现在**写点 = 本仓 `market.stock_fundamentals`**（§9.1），`public` 旧表只待 core 改读后退役。此前「DDL 与写点都在 core」的结论已过期。
 
 ### 9.4 结论
 
-- **G3 ①「唯一 writer 变成本仓」成立**：core 非测试代码对 `market.*` / `ingest.*` 的写点 = 0（唯一例外是裁决 ⑰ 显式留给 core 的 `market.index_daily`）。
+- **G3 ①「唯一 writer 变成本仓」成立**：core 非测试代码对 `market.*` / `ingest.*` 的写点 = 0（`market.index_daily` 已于 2026-12-13 迁入本仓；core 侧旧 DDL / 写函数 / ⑰ 守卫的删除属跨仓另一 task，见 §7）。
 - **零写者已从 7 张降到 3 张**：`stocks` / `trading_calendar` 补了参考数据写者（ADR-0008），`ingest.raw` 由证据归档面接管（ADR-0010），`index_constituents` 由指数成分腿接管（2026-11-12，§9.6）；剩余 `dividends` / `splits` / `market_activity` 登记为 **⏸ 挂起**（各带重开条件，不计开放项），不再有「无归属」的零写者。2026-12-01 起 `contracts` / `term_structure_points` / `clause_states` 三张 ADR-050 模型表同样是 **⏸ 挂起**（D-14 只落模型与 DDL，写面归 D-16/D-19）；同日 D-15 的四张宽度补项表（`margin_trading` / `share_unlock` / `share_pledge` / `etf_shares`）也只落表列与声明字段，同样 **⏸ 挂起**（取数与写面另单）。
 - **读方覆盖**：9 张业务表 + 2 张作业表有本仓读端点（`ohlcv_daily_qfq` / `ohlcv_minute` / `stocks` / `trading_calendar` / `index_constituents` / `ingest.raw` / `sync_jobs` / `sync_schedules`）；其余 15 张中 11 张只写不读、3 张挂起零写零读、1 张回填哨兵；新增的 `market.stock_fundamentals` 与 `market.daily_basic` 也**只写不读**（core 切读前，2026-11-12，ADR-0012）。
-- **X1d 物理 `SET SCHEMA` + `visible_at` 回填已在本机实例执行（2026-11-10）**：X1d 当时搬迁 22 张目标表；此后新增 11 张（3 张参考/估值表 + 3 张 ADR-050 合约模型表 + 4 张 D-15 宽度补项表 + 1 张 D-20 隔夜指标表，以 §1 表清单为准），当前 `TableNames()` 为 **33 张**（4 `ingest` + 29 `market`），`public` 归 0、A 集 NULL 归 0、哨兵 12、幂等复跑通过（`docs/archive/x1d-local-replay-2026-11-10.md`）；未接触远端/生产库。
+- **X1d 物理 `SET SCHEMA` + `visible_at` 回填已在本机实例执行（2026-11-10）**：X1d 当时搬迁 22 张目标表；此后新增（3 张参考/估值表 + 3 张 ADR-050 合约模型表 + 4 张 D-15 宽度补项表 + 1 张 D-20 隔夜指标表 + 2026-12-06 M0 `universe_specs` 1 张 + 2026-12-13 F5-a 财报修订账本 1 张 + 2026-12-13 `market.index_daily` 1 张，以 §1 表清单为准），当前 `TableNames()` 为 **36 张**（4 `ingest` + 32 `market`），`public` 归 0、A 集 NULL 归 0、哨兵 12、幂等复跑通过（`docs/archive/x1d-local-replay-2026-11-10.md`）；未接触远端/生产库。
 
 ### 9.5 `ingest.raw` 证据归档面口径（2026-11-12，ADR-0010）
 
@@ -496,7 +500,7 @@ session, sessionid, privatekey
 - 索引：`pg_indexes WHERE schemaname='market'`（含非约束的唯一索引）
 - 对照基准：`internal/schema/market.go`（21 张）+ `internal/schema/visible_at.go`（A 集 12 张的 `visible_at`）
 
-**总览**：`market` schema 共 22 张表 = 本仓 DDL 21 张 + core 持有的 `market.index_daily`。逐项核对后 **22/22 一致**；核对曾发现 **1 处漂移**（`market.trading_calendar` 的收紧约束未在既有库落地），已于 2026-11-12 由启动期受保护回填补齐（见下）。**全库 0 个外键**，DDL 也不声明外键 ⇒ 一致（跨表引用由应用层保证）。DDL 声明的 16 个业务索引（含 1 个部分唯一索引）全部在位，无多余业务索引。
+**总览**：`market` schema 共 22 张表（2026-11-12 实测 = 本仓 DDL 21 张 + core 持有的 `market.index_daily`；2026-12-13 `market.index_daily` 已迁入本仓，见 §9.3）。逐项核对后 **22/22 一致**；核对曾发现 **1 处漂移**（`market.trading_calendar` 的收紧约束未在既有库落地），已于 2026-11-12 由启动期受保护回填补齐（见下）。**全库 0 个外键**，DDL 也不声明外键 ⇒ 一致（跨表引用由应用层保证）。DDL 声明的 16 个业务索引（含 1 个部分唯一索引）全部在位，无多余业务索引。
 
 | 表 | 主键 | 唯一 / 其他约束 | NOT NULL / DEFAULT | CHECK | 结论 |
 |---|---|---|---|---|---|
@@ -521,9 +525,9 @@ session, sessionid, privatekey
 | `dividends` | `id` | 无 | `symbol` / `ann_date` NOT NULL | 无 | 一致 |
 | `splits` | `id` | 无 | `symbol` / `trade_date` NOT NULL；`currency` DEFAULT `'CNY'` | 无 | 一致 |
 | `market_activity` | `id` | UNIQUE `(symbol, trade_date, source)` | `symbol` / `trade_date` / `source` / `as_of` NOT NULL | `market_activity_identity_present` | 一致 |
-| `index_daily`（core 持有） | `id` | UNIQUE `(code, trade_date)` | `code` / `trade_date` / `close` / `volume` / `source` / `as_of` NOT NULL | `market_index_daily_identity_present` | 不在本仓 DDL（§9.3），仅登记实况；本仓不改不迁 |
+| `index_daily`（2026-12-13 迁入本仓） | `id` | UNIQUE `(code, trade_date)` | `code` / `trade_date` / `close` / `volume` / `source` / `as_of` NOT NULL | `market_index_daily_identity_present` | DDL 在 `internal/schema/market.go`（复刻该形状，§9.3）；2026-11-12 快照时为 core 持有，现已迁入本仓 |
 
-**`visible_at` 分布**：只出现在 A 集 12 张（`announcements` / `capital_flow` / `global_ohlcv` / `hot_search` / `limit_up_pool` / `news` / `ohlcv_daily_qfq` / `ohlcv_minute` / `realtime_quote` / `sectors` / `stock_sector_map` / `top_list`），B 集（`market_activity` 用 `as_of`）与 C 集（`stocks` / `trading_calendar` / `index_constituents` / `dividends` / `splits` / `stock_fundamentals` / `daily_basic`）均无 ⇒ 与 `visible_at.go` 的口径一致。
+**`visible_at` 分布**：只出现在 A 集 12 张（`announcements` / `capital_flow` / `global_ohlcv` / `hot_search` / `limit_up_pool` / `news` / `ohlcv_daily_qfq` / `ohlcv_minute` / `realtime_quote` / `sectors` / `stock_sector_map` / `top_list`），B 集（`market_activity` / `index_daily` 用 `as_of`）与 C 集（`stocks` / `trading_calendar` / `index_constituents` / `dividends` / `splits` / `stock_fundamentals` / `daily_basic`）均无 ⇒ 与 `visible_at.go` 的口径一致。
 
 **漂移处置一（`trading_calendar`，2026-11-12 已回填）**：
 
@@ -548,7 +552,7 @@ session, sessionid, privatekey
 - **代码**：`internal/timescale/ddl.go`（声明清单 `Hypertables()` + 幂等 `Statements()`）、
   `internal/timescale/verify.go`（启动门 `Boot()`：扩展缺失/版本 < `MinVersion`（2.17.2）即返回带修复命令的错误；
   `VerifyHypertables()`：清单里还不是 hypertable 的表）。
-  `market.index_daily`（core 持有）与 `quant.*` **不在**本仓 hypertable 范围（ADR-047 D4：不跨 schema 代建）。
+  `market.index_daily`（2026-12-13 迁入本仓；主键为自增 `id BIGSERIAL`，受自增主键限制当前不在 hypertable 清单，见 §9.3）与 `quant.*`（ADR-047 D4：不跨 schema 代建）**不在**本轮本仓 hypertable 范围。
 - **迁移**：`migrations/0002_market_hypertables.{sql,down.sql,verify.sql}`。up = 确保扩展存在 +
   5 条 `create_hypertable`（`if_not_exists` / `migrate_data` 幂等）；verify = 逐表对拍分区列/分块间隔/chunk 数；
   down **故意 `RAISE EXCEPTION` 拒绝执行** —— 回滚以备份还原或演练过的重建为准，不允许把删 hypertable 元数据当回滚（D5）。

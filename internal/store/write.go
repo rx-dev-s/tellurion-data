@@ -247,6 +247,9 @@ var writeSpecs = map[string]writeSpec{
 var writeExcludedTypes = map[string]string{
 	"daily_basic":  "market_activity",    // B 集：as_of，走 daily_basic 同步腿
 	"macro_series": "quant.macro_series", // B 集：as_of，走 macro 同步腿
+	// 指数日线（2026-12-13 迁入）：B 集（as_of 锚点、无 visible_at），写面是
+	// 参考数据腿 `index_daily`（`ReferenceWriter.UpsertIndexDaily`）。
+	"index_daily": "index_daily",
 }
 
 // specFor 解析 data_type 的写面形状，并过三集合门。

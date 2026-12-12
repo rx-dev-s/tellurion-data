@@ -53,6 +53,10 @@ var newTablesAllowlist = []string{
 	// （append-only 快照，主表仍是最新版本），建表即在 market；
 	// 它从未在 public 存在过，写进 down.sql 会让回滚把修订历史搬走。
 	"market.stock_fundamentals_revisions",
+	// market.index_daily：2026-12-13 从 core 接管（core Migration 057 建表）。
+	// 它从未在 public 存在过，是 market.* 的原生表；写进 down.sql 会让回滚把
+	// 指数日线搬回 public，而 core 只读 market.index_daily（裸名会静默读空）。
+	"market.index_daily",
 }
 
 // migrationScriptNames 是必须与 TableNames() 对账的三份 X1d 脚本。

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"tellurion-data/internal/evidence"
+	"tellurion-data/internal/schema"
 	"tellurion-data/internal/serving"
 	"tellurion-data/internal/store"
 )
@@ -21,11 +22,20 @@ import (
 // 隔离手段与写面不同：`ingest.raw` 的 schema 名是固定的（读面按真实路径
 // 取数），所以这里用**唯一 source** 圈住本用例的行，结束时按 source 删除。
 // 不 DROP ingest（那是本仓的正式 schema）。
+//
+// C3（2026-12-12）：测试自己应用 `schema.IngestStatements()`。此前依赖库里
+// 恰好已有 `ingest.raw`——在开发库上能过，干净库单独跑本包就不可重复；
+// 自建后与写面的 scratch schema 同一条纪律：测试准备自己的前置状态。
 
 func newPGEvidence(t *testing.T) (*store.EvidenceStore, string) {
 	t.Helper()
 	source := fmt.Sprintf("pgtest.evidence.%d", time.Now().UnixNano())
 	pool := pgPool(t)
+	ctx := context.Background()
+	for _, stmt := range schema.IngestStatements() {
+		_, err := pool.Exec(ctx, stmt)
+		require.NoError(t, err, "self-create ingest schema: %s", stmt)
+	}
 	archive, err := store.NewEvidenceStore(store.PoolEvidenceDB(pool))
 	require.NoError(t, err)
 	t.Cleanup(func() {

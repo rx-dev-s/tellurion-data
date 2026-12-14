@@ -6,7 +6,7 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/parquet-go/parquet-go v0.33.0
 	github.com/ruoxizhnya/tellurion-contracts v0.25.1
-	github.com/ruoxizhnya/tellurion-kit v0.9.0
+	github.com/ruoxizhnya/tellurion-kit v0.9.1
 	github.com/stretchr/testify v1.12.1
 )
 

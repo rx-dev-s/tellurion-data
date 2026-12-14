@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+	kitotel "github.com/ruoxizhnya/tellurion-kit/otel"
 
 	"tellurion-data/internal/assembly"
 	"tellurion-data/internal/serving"
@@ -239,7 +240,10 @@ func (s *Server) Routes() http.Handler {
 	// `/factors/{name}@{hash}` 已于裁-14（2026-10-25）撤掉：因子读面只由 core
 	// 提供，本仓没有该端点。不要重新引入——常驻 404 会被调用方读成
 	// 「该数据集没有该因子」；路由不存在才是明确边界。
-	return mux
+	//
+	// ADR-054 D5：追踪包在最外层 —— 被鉴权 401/503 拒掉的请求也要有 span，
+	// 否则「谁在调、为什么被拒」在 Tempo 里查不到。
+	return kitotel.Handler("data-service")(mux)
 }
 
 // accessLog 是 G4 的唯一观测出口：一行一个请求，不引指标客户端。

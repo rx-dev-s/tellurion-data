@@ -36,6 +36,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ruoxizhnya/tellurion-kit/auth"
 	kithttp "github.com/ruoxizhnya/tellurion-kit/auth/httpadapter"
+	kitotel "github.com/ruoxizhnya/tellurion-kit/otel"
 
 	"tellurion-data/internal/assembly"
 	"tellurion-data/internal/evidence"
@@ -57,6 +58,15 @@ func main() {
 	exposure := flag.String("insecure-exposure", os.Getenv("AUTH_INSECURE_EXPOSURE"),
 		"explicit declaration allowing open access without a secret (only loopback-published is accepted)")
 	flag.Parse()
+
+	// ADR-054 D5：追踪初始化。没有 OTEL_EXPORTER_OTLP_ENDPOINT 时是 no-op
+	// （不导出但装 propagator，traceparent 在这一跳不断）；失败只降级为无追踪，
+	// 不拖垮取数服务。shutdown 负责 flush batcher 里的 span。
+	shutdownTracing, traceErr := kitotel.Init(context.Background(), kitotel.ConfigFromEnv("data-service"))
+	if traceErr != nil {
+		log.Printf("data-service: tracing disabled (init failed): %v", traceErr)
+	}
+	defer func() { _ = shutdownTracing(context.Background()) }()
 
 	// 鉴权三态（2026-11-12）：有 secret 全闸；无 secret + 回环绑定默认「读公开、写 503」；
 	// 无 secret + 非回环绑定且未声明 ⇒ 拒启；只有逐字声明

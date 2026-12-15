@@ -187,14 +187,15 @@ func TestPG_BulkInsert_RejectsBatchWithoutVisibleAt(t *testing.T) {
 	assert.Zero(t, countRows(t, pool, scratch+".ohlcv_daily_qfq"))
 }
 
-// B 集（daily_basic → market_activity）不在写面：必须显式拒绝，且不落任何行。
-func TestPG_BulkInsert_RejectsBSetType(t *testing.T) {
+// 活跃度 data_type（daily_basic）已收编到参考数据腿：点位写面必须显式拒绝
+// （「未映射」），且不落任何行——收编后它不能再经 BulkInsert 走进 market_activity。
+func TestPG_BulkInsert_RejectsReferenceOnlyActivityType(t *testing.T) {
 	pool := pgPool(t)
 	scratch := scratchSchema(t, pool)
 	w := newPGWriter(t, pool, scratch)
 
 	_, _, err := w.BulkInsert(context.Background(), "daily_basic", []store.Point{pgPoint("600519.SH", 1.5)})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, store.ErrWriteTableNotInASet)
+	assert.ErrorIs(t, err, store.ErrUnmappedDataType)
 	assert.Zero(t, countRows(t, pool, scratch+".market_activity"))
 }

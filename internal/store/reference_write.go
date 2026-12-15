@@ -776,6 +776,95 @@ func (w *ReferenceWriter) UpsertIndexDaily(ctx context.Context, rows []IndexDail
 	return written, nil
 }
 
+// MarketActivity 是 `market.market_activity` 的行（store 侧镜像，字段与
+// `domain.MarketActivity` 同形）。
+//
+// B 集（`as_of` 是可见锚点、无 `visible_at`）：不走 `BulkInsert`，由参考数据
+// 腿 `market_activity` 写。三个活跃度列都是指针——`nil` = 源端当日未披露
+// （照常入库，≠ 0），`&0` = 真的是 0。
+type MarketActivity struct {
+	Symbol        string
+	TradeDate     time.Time
+	TurnoverRate  *float64
+	TurnoverRateF *float64
+	VolumeRatio   *float64
+	Source        string
+	AsOf          time.Time
+}
+
+// UpsertMarketActivity 按 `(symbol, trade_date, source)` 覆盖活跃度列。
+//
+// 参考数据语义（同 `UpsertIndexDaily`）：后到者用非 NULL 覆盖可空列，NULL 保留
+// 旧值——源端某次没披露 `volume_ratio` 不该把上一轮已写好的值擦掉。`as_of`
+// 反映**最近一次观测**，一律刷新：方向保守（不会把「后来才知道」提前成
+// 「当时就知道」），与 `UpsertIndexDaily` 同口径。
+//
+// 拒写（不静默丢行）：空 `symbol` / 零 `trade_date`（主键的一半）、空 `source`
+// （参与唯一键，DDL 另有 `market_activity_identity_present` 兜底）、零 `as_of`
+// （B 集的可见锚点）。
+func (w *ReferenceWriter) UpsertMarketActivity(ctx context.Context, rows []MarketActivity) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	for i, row := range rows {
+		if strings.TrimSpace(row.Symbol) == "" || row.TradeDate.IsZero() {
+			return 0, fmt.Errorf("store: market activity row %d has empty symbol or zero trade date", i)
+		}
+		if strings.TrimSpace(row.Source) == "" {
+			return 0, fmt.Errorf("store: market activity row %d (%s/%s) has empty source",
+				i, row.Symbol, row.TradeDate.Format("2006-01-02"))
+		}
+		if row.AsOf.IsZero() {
+			return 0, fmt.Errorf("store: market activity row %d (%s/%s) has zero as_of",
+				i, row.Symbol, row.TradeDate.Format("2006-01-02"))
+		}
+	}
+
+	tx, err := w.db.BeginTx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+
+	const stmt = `INSERT INTO %s AS a
+		(symbol, trade_date, turnover_rate, turnover_rate_f, volume_ratio, source, as_of)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (symbol, trade_date, source) DO UPDATE SET
+			turnover_rate   = COALESCE(EXCLUDED.turnover_rate, a.turnover_rate),
+			turnover_rate_f = COALESCE(EXCLUDED.turnover_rate_f, a.turnover_rate_f),
+			volume_ratio    = COALESCE(EXCLUDED.volume_ratio, a.volume_ratio),
+			as_of           = EXCLUDED.as_of`
+	sql := fmt.Sprintf(stmt, w.table("market_activity"))
+
+	written := 0
+	for _, row := range rows {
+		tag, err := tx.Exec(ctx, sql,
+			row.Symbol,
+			utcDate(row.TradeDate),
+			nullIfNilFloat(row.TurnoverRate),
+			nullIfNilFloat(row.TurnoverRateF),
+			nullIfNilFloat(row.VolumeRatio),
+			row.Source,
+			row.AsOf.UTC(),
+		)
+		if err != nil {
+			return 0, fmt.Errorf("store: upsert market activity %s/%s: %w",
+				row.Symbol, row.TradeDate.Format("2006-01-02"), err)
+		}
+		written += int(tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	committed = true
+	return written, nil
+}
+
 // IndexDaily 是 `market.index_daily` 的行（store 侧镜像，字段与
 // `market.IndexDaily` 同形）。
 //

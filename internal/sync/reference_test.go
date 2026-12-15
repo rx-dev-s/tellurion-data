@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 
 	"tellurion-data/internal/ingest"
@@ -14,16 +15,17 @@ import (
 )
 
 type fakeReferenceTransport struct {
-	stocks       []market.Stock
-	days         []ingest.TradingDay
-	snapshots    []ingest.IndexWeightSnapshot
-	snapshot     ingest.IndexWeightSnapshot
-	fundamentals []market.Fundamental
-	fundBySymbol map[string][]market.Fundamental
-	dailyBasic   []ingest.DailyBasic
-	dbBySymbol   map[string][]ingest.DailyBasic
-	indexDaily   []market.IndexDaily
-	err          error
+	stocks        []market.Stock
+	days          []ingest.TradingDay
+	snapshots     []ingest.IndexWeightSnapshot
+	snapshot      ingest.IndexWeightSnapshot
+	fundamentals  []market.Fundamental
+	fundBySymbol  map[string][]market.Fundamental
+	dailyBasic    []ingest.DailyBasic
+	dbBySymbol    map[string][]ingest.DailyBasic
+	indexDaily    []market.IndexDaily
+	activityByDay map[string][]domain.MarketActivity
+	err           error
 
 	gotStockExchange string
 	gotStockStatus   string
@@ -43,6 +45,8 @@ type fakeReferenceTransport struct {
 	gotIndexDailyCode  string
 	gotIndexDailyStart string
 	gotIndexDailyEnd   string
+
+	activityDates []string
 }
 
 func (f *fakeReferenceTransport) FetchStocks(_ context.Context, exchange, listStatus string) ([]market.Stock, error) {
@@ -101,16 +105,17 @@ func (f *fakeReferenceTransport) FetchDailyBasicRange(_ context.Context, symbol,
 }
 
 type fakeReferenceWriter struct {
-	stocks       []market.Stock
-	days         []store.TradingDay
-	rows         []ingest.IndexWeightRow
-	historyRows  []ingest.ConstituentInterval
-	historyCode  string
-	advancedCode string
-	advancedAt   time.Time
-	fundamentals []market.Fundamental
-	dailyBasic   []store.DailyBasic
-	indexDaily   []store.IndexDaily
+	stocks         []market.Stock
+	days           []store.TradingDay
+	rows           []ingest.IndexWeightRow
+	historyRows    []ingest.ConstituentInterval
+	historyCode    string
+	advancedCode   string
+	advancedAt     time.Time
+	fundamentals   []market.Fundamental
+	dailyBasic     []store.DailyBasic
+	indexDaily     []store.IndexDaily
+	marketActivity []store.MarketActivity
 }
 
 func (f *fakeReferenceWriter) UpsertStocks(_ context.Context, stocks []market.Stock) (int, error) {
@@ -159,6 +164,19 @@ func (f *fakeReferenceTransport) FetchIndexDaily(_ context.Context, tsCode, star
 
 func (f *fakeReferenceWriter) UpsertIndexDaily(_ context.Context, rows []store.IndexDaily) (int, error) {
 	f.indexDaily = rows
+	return len(rows), nil
+}
+
+func (f *fakeReferenceTransport) FetchDailyBasic(_ context.Context, tradeDate string) ([]domain.MarketActivity, error) {
+	f.activityDates = append(f.activityDates, tradeDate)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.activityByDay[tradeDate], nil
+}
+
+func (f *fakeReferenceWriter) UpsertMarketActivity(_ context.Context, rows []store.MarketActivity) (int, error) {
+	f.marketActivity = rows
 	return len(rows), nil
 }
 
@@ -667,6 +685,125 @@ func TestReferenceRunner_IndexDailyRequiresCodeAndBoundedPeriod(t *testing.T) {
 			}
 			if tr.gotIndexDailyCode != "" {
 				t.Fatalf("invalid params must not fetch: %q", tr.gotIndexDailyCode)
+			}
+		})
+	}
+}
+
+// market_activity（2026-12-16，DATA-MARKET-ACTIVITY）：逐交易日取全市场截面，
+// 三个活跃度列与 as_of 原样进写面；缺失（nil）照常入库，不被折成 0。
+func TestReferenceRunner_MarketActivityPersistsAllFields(t *testing.T) {
+	asOf := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	turnover, turnoverF, volRatio := 1.5, 2.5, 3.5
+	tr := &fakeReferenceTransport{activityByDay: map[string][]domain.MarketActivity{
+		"20261210": {{
+			Symbol:        "600519.SH",
+			TradeDate:     time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+			TurnoverRate:  &turnover,
+			TurnoverRateF: &turnoverF,
+			VolumeRatio:   &volRatio,
+			Source:        "tushare",
+			AsOf:          asOf,
+		}},
+		// 三列全 nil = 当日未发布（照常入库）；source 缺省由作业源名补齐。
+		"20261211": {{
+			Symbol:    "000001.SZ",
+			TradeDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+			AsOf:      asOf,
+		}},
+	}}
+	wr := &fakeReferenceWriter{}
+	runner := &ReferenceRunner{Transport: tr, Writer: wr}
+
+	job := Job{JobType: JobTypeMarketActivity, Params: map[string]any{
+		"start_date": "2026-12-10",
+		"end_date":   "2026-12-11",
+	}}
+	res, err := runner.Execute(context.Background(), job)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if strings.Join(tr.activityDates, ",") != "20261210,20261211" {
+		t.Fatalf("fetched trade dates = %v", tr.activityDates)
+	}
+	if res.Fetched != 2 || res.Persisted != 2 || res.DataType != JobTypeMarketActivity || res.Source != "tushare" {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(wr.marketActivity) != 2 {
+		t.Fatalf("writer rows = %+v", wr.marketActivity)
+	}
+	first := wr.marketActivity[0]
+	if first.Symbol != "600519.SH" || first.Source != "tushare" || !first.AsOf.Equal(asOf) ||
+		first.TurnoverRate == nil || *first.TurnoverRate != 1.5 ||
+		first.TurnoverRateF == nil || *first.TurnoverRateF != 2.5 ||
+		first.VolumeRatio == nil || *first.VolumeRatio != 3.5 {
+		t.Fatalf("first row lost values: %+v", first)
+	}
+	second := wr.marketActivity[1]
+	if second.TurnoverRate != nil || second.TurnoverRateF != nil || second.VolumeRatio != nil {
+		t.Fatalf("missing activity values must stay nil (缺失≠0): %+v", second)
+	}
+	if second.Source != "tushare" {
+		t.Fatalf("empty source must fall back to the job source, got %q", second.Source)
+	}
+
+	// 同参数重跑：写面拿到的行不变（真库幂等由 PG 用例证明）。
+	if _, err := runner.Execute(context.Background(), job); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	if len(wr.marketActivity) != 2 || wr.marketActivity[0].Symbol != first.Symbol {
+		t.Fatalf("rerun rows = %+v", wr.marketActivity)
+	}
+}
+
+// market_activity：整段都是节假日（上游返回空）⇒ 0/0 成功，不是失败。
+func TestReferenceRunner_MarketActivityEmptyRangeIsNotAnError(t *testing.T) {
+	tr := &fakeReferenceTransport{}
+	wr := &fakeReferenceWriter{}
+	runner := &ReferenceRunner{Transport: tr, Writer: wr}
+
+	res, err := runner.Execute(context.Background(), Job{
+		JobType: JobTypeMarketActivity,
+		Params: map[string]any{
+			"start_date": "2026-12-12",
+			"end_date":   "2026-12-13",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Fetched != 0 || res.Persisted != 0 || res.DataType != JobTypeMarketActivity {
+		t.Fatalf("result = %+v, want 0/0", res)
+	}
+	if len(wr.marketActivity) != 0 {
+		t.Fatalf("writer must receive no rows, got %+v", wr.marketActivity)
+	}
+	if strings.Join(tr.activityDates, ",") != "20261212,20261213" {
+		t.Fatalf("fetched trade dates = %v", tr.activityDates)
+	}
+}
+
+// market_activity：交易日区间必填、跨度有上限；参数不合法时一次请求都不发。
+func TestReferenceRunner_MarketActivityRequiresBoundedPeriod(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"no period", map[string]any{}},
+		{"missing end", map[string]any{"start_date": "2026-12-01"}},
+		{"reversed", map[string]any{"start_date": "2026-12-11", "end_date": "2026-12-01"}},
+		{"span over ceiling", map[string]any{"start_date": "2024-01-01", "end_date": "2026-12-11"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &fakeReferenceTransport{}
+			runner := &ReferenceRunner{Transport: tr, Writer: &fakeReferenceWriter{}}
+			_, err := runner.Execute(context.Background(), Job{JobType: JobTypeMarketActivity, Params: tc.params})
+			if !errors.Is(err, ErrInvalidParams) {
+				t.Fatalf("err = %v, want ErrInvalidParams", err)
+			}
+			if len(tr.activityDates) != 0 {
+				t.Fatalf("invalid params must not fetch: %v", tr.activityDates)
 			}
 		})
 	}

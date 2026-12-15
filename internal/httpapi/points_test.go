@@ -208,14 +208,15 @@ func TestIngestPointsThroughRealWriter(t *testing.T) {
 	// 两条的锚点各在自己的 Data 列上（trade_date / ann_date），所以要带着
 	// 锚点投——不然先被闸门拦下，测的就不是写面这一层了。
 	//
-	// `fundamentals` 自 2026-11-12 起由参考数据腿认领，点位写面对它是
-	// 「未映射」；daily_basic 仍是 B 集（`write_table_not_in_a_set`）。
+	// `fundamentals`（2026-11-12）与 `daily_basic`（2026-12-16，活跃度收编到
+	// 参考数据腿 `market_activity`）都由参考数据腿认领，点位写面对它们是
+	// 「未映射」——收编后不能再经 `POST /ingest/points` 写。
 	cases := []struct {
 		dataType string
 		body     string
 		wantCode string
 	}{
-		{dataprotocol.DataTypeDailyBasic, `{"data_type":"daily_basic","points":[{"symbol":"600519.SH","trade_time":"2026-01-15T00:00:00Z","source":"tushare","data":{"trade_date":"2026-01-15","close":1}}]}`, "write_table_not_in_a_set"},
+		{dataprotocol.DataTypeDailyBasic, `{"data_type":"daily_basic","points":[{"symbol":"600519.SH","trade_time":"2026-01-15T00:00:00Z","source":"tushare","data":{"trade_date":"2026-01-15","close":1}}]}`, "data_type_unmapped"},
 		{dataprotocol.DataTypeFundamental, `{"data_type":"fundamentals","points":[{"symbol":"600519.SH","trade_time":"2026-01-15T00:00:00Z","source":"tushare","data":{"ann_date":"2026-01-15","roe":1}}]}`, "data_type_unmapped"},
 	}
 	for _, tc := range cases {

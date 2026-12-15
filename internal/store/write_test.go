@@ -127,12 +127,26 @@ func TestWriter_RejectsTablesOutsideASet(t *testing.T) {
 	w, err := NewWriter(db, Options{MarketSchema: "market"})
 	require.NoError(t, err)
 
-	for _, dataType := range []string{"daily_basic", "macro_series"} {
+	for _, dataType := range []string{"macro_series", "index_daily"} {
 		_, _, err := w.BulkInsert(context.Background(), dataType, []Point{validPoint("600519.SH")})
 		require.Error(t, err, dataType)
 		assert.ErrorIs(t, err, ErrWriteTableNotInASet, dataType)
 	}
 	assert.Zero(t, db.beginCalls)
+}
+
+// `daily_basic`（活跃度 data_type）与 `market_activity` 已完成收编：写面是
+// 参考数据腿 `market_activity`（`ReferenceWriter.UpsertMarketActivity`），
+// 不再是点位类型。点位写面见到它只能报「未映射」，不能悄悄落进任何一张表。
+func TestWriter_DailyBasicIsNotAPointType(t *testing.T) {
+	db := &fakeWriteDB{tx: &fakeWriteTx{}}
+	w, err := NewWriter(db, Options{MarketSchema: "market"})
+	require.NoError(t, err)
+
+	_, _, err = w.BulkInsert(context.Background(), "daily_basic", []Point{validPoint("600519.SH")})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrUnmappedDataType)
+	assert.Zero(t, db.beginCalls, "被拒的批次不得开启事务")
 }
 
 // `fundamentals` 已改由参考数据腿认领、不再是点位类型：点位写面见到它只能

@@ -384,12 +384,11 @@ func nfWallClockDecides(now *ast.CallExpr, parents map[ast.Node]ast.Node) bool {
 		"Before": true, "After": true, "Equal": true,
 		"Sub": true, "Since": true, "Until": true,
 	}
-	cur := ast.Node(now)
-	p := parents[cur]
+	p := parents[ast.Node(now)]
 	for {
 		switch v := p.(type) {
 		case *ast.ParenExpr:
-			cur, p = v, parents[v]
+			p = parents[v]
 			continue
 		case *ast.BinaryExpr:
 			if nfIsComparison(v.Op.String()) {

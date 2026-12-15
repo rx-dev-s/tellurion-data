@@ -94,6 +94,19 @@ func (s *Server) dependencyReady(w http.ResponseWriter) bool {
 	return true
 }
 
+// requireAggregator 是只读分析端点的公共前置：依赖未就绪 / 未装配聚合器即拒，
+// 返回 false 时响应已写出（4 个只读端点共用同一顺序与同一 503 文案）。
+func (s *Server) requireAggregator(w http.ResponseWriter) bool {
+	if !s.dependencyReady(w) {
+		return false
+	}
+	if s.agg == nil {
+		writeDependencyUnavailable(w)
+		return false
+	}
+	return true
+}
+
 // WithRateLimit 覆盖默认限流（每秒 perSecond 个令牌、突发 burst）。
 // perSecond <= 0 或 burst <= 0 ⇒ 关闭限流（仅测试用）。
 func WithRateLimit(perSecond float64, burst int) Option {
@@ -377,11 +390,7 @@ func (s *Server) handleIngestPoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
-	if !s.dependencyReady(w) {
-		return
-	}
-	if s.agg == nil {
-		writeDependencyUnavailable(w)
+	if !s.requireAggregator(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -425,11 +434,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
-	if !s.dependencyReady(w) {
-		return
-	}
-	if s.agg == nil {
-		writeDependencyUnavailable(w)
+	if !s.requireAggregator(w) {
 		return
 	}
 	dataset, err := s.agg.Snapshot(r.PathValue("hash"))
@@ -458,11 +463,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 //
 // 导出物不是新的数据源：不写生产库 / 缓存、不注册为可交易资产（D2）。
 func (s *Server) handleSnapshotExport(w http.ResponseWriter, r *http.Request) {
-	if !s.dependencyReady(w) {
-		return
-	}
-	if s.agg == nil {
-		writeDependencyUnavailable(w)
+	if !s.requireAggregator(w) {
 		return
 	}
 	dataset, err := s.agg.Snapshot(r.PathValue("hash"))
@@ -496,11 +497,7 @@ func (s *Server) handleSnapshotExport(w http.ResponseWriter, r *http.Request) {
 // `dataset_identity_not_registered`，不现算当前库、不返回空对象冒充
 // （ADR-043 D3：数据被订正后旧 hash 不可复算，现算出来的不是历史身份）。
 func (s *Server) handleDatasetIdentity(w http.ResponseWriter, r *http.Request) {
-	if !s.dependencyReady(w) {
-		return
-	}
-	if s.agg == nil {
-		writeDependencyUnavailable(w)
+	if !s.requireAggregator(w) {
 		return
 	}
 	registered, err := s.agg.RegisteredIdentity(r.PathValue("hash"))

@@ -196,6 +196,17 @@ verified-by: 2026-12-13 `DATA-INDEX-DAILY-MIGRATION` 收口（`market.index_dail
 | X1d 生产物理搬迁 + `visible_at` 回填（运维动作） | `tellurion:docs/TASKS.md` → `OPS-X1D-PROD-MIGRATION`（**已收口 2026-11-12**：部署库 2026-11-10 已整库重建为目标形状，见 core 关闭记录） |
 | 6 个 `market` 别名（零写者表引用的形状） | `tellurion-contracts:docs/TASKS.md` → `CT-06-ALIAS-EXIT`。**本仓已零引用**（2026-11-11：根别名 `Fundamental` → `market.Fundamental`，其余 5 个别名 0 命中；根 `domain` 仅剩非别名类型 `MacroSeries` / `MarketActivity`；pin `v0.9.0`，`build/vet/test` 全绿）⇒ contracts 侧可删别名 |
 
+## 二、复核记录（CORE-V2-GATES-UNWIRED · data 腿）
+
+### CORE-V2-GATES-UNWIRED · 入库质量门 + 两态一致性审计：not_evaluated [P2] ⏸
+
+> 来源：core `tellurion:docs/TASKS.md` 的 `CORE-V2-GATES-UNWIRED`（后端测试有效性审计 E2）。
+> 裁决：**不接线，显式记 not_evaluated**（「接不上」而非「忘了接」），不许编默认值、不许把未判伪装成 pass。
+
+- **`internal/ingest.EvaluateQuality`（入库质量门）— not_evaluated**：七项检查里 **3 项在两条生产写路径**（`POST /ingest/points` 投点、sync 作业 `ETLPipeline.Process`）上**都没有可测输入**——复权一致要 `market.adjust_baseline_changes` 账本、跨源一致要 `normalize.Reconcile` 裁决留痕、覆盖率要「应有 universe × 交易日」期望集。零值兜底会两种造假：`Coverage=0` 整批被拒、其余三项零值假通过。反证 `TestQualityGate_NotEvaluatedCannotPass`（零值被覆盖率挡住，不能读成 pass）。
+- **`internal/evidence.AuditConsistency`（两态一致性抽检）— not_evaluated**：需要**同时**取同键的湖侧行（`internal/lake.ReadHeap`）与宽表侧行（`internal/store`）折成同一 `Payload` 比对；本仓湖有写/manifest 读、宽表有读写，但两者从未在同一处被组装成抽检输入，也没有巡检/发布端点会触发。缺输入只能靠编造两侧行。反证 `TestConsistencyAudit_OneSidedInputIsNotAPass`（缺一侧报 `missing_on_wide`，不是一致）。
+- **重开条件**：补齐上述账本/期望集后由作业链在写库前调 `EvaluateQuality`；或新增巡检作业从湖与宽表按同键取行调 `AuditConsistency`。任一落地并配「负例必须红」用例即从本单销项。
+
 ## 维护本文件
 
 - **新增单**：写全六字段；六字段里必须显式引用**冻结契约的路径与节号**（契约仓的包路径、设计文档的节号），不许写"参考相关实现"。

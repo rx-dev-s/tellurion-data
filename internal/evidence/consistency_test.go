@@ -194,3 +194,18 @@ func TestConsistencyAuditRejectsInvalidConfigAndInput(t *testing.T) {
 		t.Fatalf("坏 payload 应报 ErrConsistencyInput，得到 %v", err)
 	}
 }
+
+// TestConsistencyAudit_OneSidedInputIsNotAPass 钉住 CORE-V2-GATES-UNWIRED 的
+// not_evaluated 裁决：抽检需要湖与宽表**两侧**真实行，本仓今天没有一处把两个物化态
+// 按同键对取，因此这条审计暂无生产调用方。这里的反证是——摘掉一侧（缺输入）
+// 不能被读成「一致」，必须报不一致，杜绝「没测=通过」。
+func TestConsistencyAudit_OneSidedInputIsNotAPass(t *testing.T) {
+	lake := []ConsistencyRow{consistencyRow("600519.SH", "2026-11-02", `{"close":2}`)}
+	report, err := AuditConsistency(lake, nil, ConsistencyConfig{Ratio: 1, Seed: 1})
+	if !errors.Is(err, ErrConsistencyMismatch) {
+		t.Fatalf("缺宽表侧必须报 ErrConsistencyMismatch（缺一侧不等于一致），得到 %v", err)
+	}
+	if report.MismatchCount() != 1 || report.Mismatches[0].Reason != "missing_on_wide" {
+		t.Fatalf("报告应是 1 条 missing_on_wide，得到 %+v", report.Mismatches)
+	}
+}

@@ -9,6 +9,7 @@
 
 | ID | 标题 | 收口日期 | commit / 正文所记 | 证据链接 |
 |---|---|---|---|---|
+| `DATA-REPOGUARD-ROOT-IDENTITY` | 见原文标题 | 见原文 | 见原文 | [原文](#DATA-REPOGUARD-ROOT-IDENTITY) |
 | `DATA-SYNC-CANCEL-EQUIV` | 见原文标题 | 见原文 | 见原文 | [原文](#DATA-SYNC-CANCEL-EQUIV) |
 | `DATA-INDEX-DAILY-MIGRATION` | 见原文标题 | 见原文 | 见原文 | [原文](#DATA-INDEX-DAILY-MIGRATION) |
 | `DATA-WRITE-SPEC-REGISTRY` | 见原文标题 | 见原文 | 见原文 | [原文](#DATA-WRITE-SPEC-REGISTRY) |
@@ -250,3 +251,14 @@
 - **④ 裁决/口径**：canonical 与 hash **只在 contracts/research 实现**，`content_hash` 不进 canonical、读回逐字节对拍（不符 ⇒ 500 `universe_integrity`）；登记即冻结、无 UPDATE，修订只能新版本；显式 symbols **不是**历史 Universe PIT 合格，bar 读取仍走 `ReadBarsAsOf`；缺 listing 数据给**不可判**（200 `incomplete` + 逐票 `unavailable`，不入选、不默认放行）；退市后不得伪造成交；`unavailable`（数据不可判，本端点 200）与 `environment_failed`（依赖故障口径）分属两层。
 - **⑤ 证据**：`go build ./... && go vet ./... && go test ./...` 在 contracts **真实发布 tag `v0.25.0`** 下全绿（不再用本地 `go.work` / `replace`）；真库腿在 `tellurion_data_test` 上跑过 `TestUniverseSpecStore_PG_*` 全绿；破坏验证真做：改字节不换 hash 红、`pit_certified` 红、退市次日仍入选红、缺 listing 默认放行红，逐字节还原后复绿。依赖版本：contracts `v0.25.0`（`research/` 包随该 tag 发布）。
 - **⑥ 边界与残留 / 不做的后果**：`ResearchSpec` / `LabelSpec` / `ResearchProtocol` 归 orchestration / analytics，本仓不复制、不建第二证据账；不做动态全市场股票池、不做标签生成 / 训练 / WFA 计数（那些是 M1+）。若不做：orchestration / agent 拿不到可寻址、可校验的票池身份，50 票重放只能靠「口头约定名单」，也就无法证明两次重放用的是同一份 Universe。
+
+<a id="DATA-REPOGUARD-ROOT-IDENTITY"></a>
+
+### DATA-REPOGUARD-ROOT-IDENTITY · repoguard 仓根判据改为 go.mod module 标识 [P3] ✅ 2026-12-16
+
+- **① 原断言**：`internal/repoguard/guard_test.go` 的 `repoRoot(t)` 要求 `filepath.Abs` 后的仓根路径 `strings.HasSuffix(abs, "tellurion-data")`。它守的是 `TestNoCrossSchemaWritesInProductionSQL`（G2 ③② 静态边界护栏）：护栏靠 `runtime.Caller(0)` 往上两级定位仓根再全仓扫生产 Go 的 SQL 常量，**必须确认自己确实在 data 仓内跑**，否则扫描面落到别的仓或错误目录时「零命中」会被误读成「没有越界写」。
+- **② 问题**：判据绑在**检出目录名**上。本地并行会话 / Agent 沙箱的检出目录是 `tellurion-data-<hash>` 这类，`HasSuffix("tellurion-data")` 恒假 ⇒ 该用例必红；CI 的检出目录名恰好是 `tellurion-data`，所以 CI 一直看不到。目录名是环境属性，不是仓身份。
+- **③ 新判据**：读 `<root>/go.mod` 的 `module` 行，值必须逐字等于 `tellurion-data`（`internal/repoguard` 的 `checkRepoRoot(root)`）；读不到 `go.mod`、或 module 不是该值（别的仓、任意目录）一律 `t.Fatalf`。目录名不再参与判定，但「必须在本仓内运行」的强度不降：别的仓 module 名不同，错误目录没有这份 `go.mod`。
+- **④ 判据自证**：新增 `TestRepoRootGuardUsesModuleIdentity`——本仓根通过；`module tellurion-core` 的临时目录被拒；无 `go.mod` 的临时目录被拒。
+- **⑤ 验证**：带哈希后缀目录 `/workspace/tellurion-data-x90y23l5` 跑 `go test ./internal/repoguard -count=1` 绿；复制到常规名目录 `/tmp/tellurion-data` 跑同命令绿；两处 `go build ./...` / `go vet ./...` 绿。
+- **⑥ 边界**：只改测试侧仓根判据与台账，零生产代码、零 DDL、零接口、零依赖变更。

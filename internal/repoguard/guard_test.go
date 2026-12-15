@@ -1,6 +1,8 @@
 package repoguard
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -75,6 +77,11 @@ func TestWritesInSQL_ClassifiesTargets(t *testing.T) {
 	}
 }
 
+// repoModule 是本仓的稳定标识：go.mod 的 module 行。
+// 判据不绑检出目录名——本地并行会话 / Agent 沙箱会用 `tellurion-data-<hash>`
+// 这类目录，目录名不构成仓身份，而 module 名跨目录稳定。
+const repoModule = "tellurion-data"
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -86,8 +93,50 @@ func repoRoot(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("abs %s: %v", root, err)
 	}
-	if !strings.HasSuffix(abs, "tellurion-data") {
-		t.Fatalf("仓库根不像 tellurion-data：%s", abs)
+	if err := checkRepoRoot(abs); err != nil {
+		t.Fatalf("%v", err)
 	}
 	return abs
+}
+
+// checkRepoRoot 判定 root 是否本仓根：必须在 data 仓内运行，别的仓或
+// 任意目录一律拒绝——读 `<root>/go.mod` 的 module 行，必须逐字等于
+// `tellurion-data`。缺 go.mod 或 module 不符即报错。
+func checkRepoRoot(root string) error {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return fmt.Errorf("仓库根不在 data 仓（读 %s/go.mod 失败）：%w", root, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "module" {
+			continue
+		}
+		if fields[1] != repoModule {
+			return fmt.Errorf("仓库根不是 data 仓（go.mod module = %q，期望 %q）：%s", fields[1], repoModule, root)
+		}
+		return nil
+	}
+	return fmt.Errorf("仓库根不是 data 仓（%s/go.mod 无 module 行）", root)
+}
+
+// TestRepoRootGuardUsesModuleIdentity 钉住仓根判据本身：目录名不参与判定
+// （带哈希后缀的检出也能跑），但「必须在本仓内」的强度不降——别的 module
+// 与没有 go.mod 的目录都拒。
+func TestRepoRootGuardUsesModuleIdentity(t *testing.T) {
+	if err := checkRepoRoot(repoRoot(t)); err != nil {
+		t.Fatalf("本仓根应通过：%v", err)
+	}
+
+	foreign := t.TempDir()
+	if err := os.WriteFile(filepath.Join(foreign, "go.mod"), []byte("module tellurion-core\n\ngo 1.26\n"), 0o644); err != nil {
+		t.Fatalf("写 foreign go.mod: %v", err)
+	}
+	if err := checkRepoRoot(foreign); err == nil {
+		t.Fatalf("别的仓（module tellurion-core）应被拒：%s", foreign)
+	}
+
+	if err := checkRepoRoot(t.TempDir()); err == nil {
+		t.Fatal("没有 go.mod 的目录应被拒")
+	}
 }

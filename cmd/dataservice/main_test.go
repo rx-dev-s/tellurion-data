@@ -241,6 +241,11 @@ func TestComposeRootWiresTheWriteFace(t *testing.T) {
 		// `/api/sync/jobs` 全 503，worker/scheduler 不起则作业永远 pending。
 		"syncjob.NewPGStore(pool, nil)",
 		"httpapi.WithSync(queue)",
+		// 取消在飞作业（core AUD-49 的等价语义）：这两行漏了，
+		// `POST /api/sync/jobs/{id}/cancel` 只会改行，执行体继续对着上游拉数据，
+		// 接口却已经回了 200。
+		"worker.Running = syncjob.NewRunningRegistry()",
+		"queue.SetRunningCanceller(worker.Cancel)",
 		// 停机要等在途作业交还（DATA-GRACEFUL-SHUTDOWN）：done channel 漏了，
 		// 关池会撞上还没写完 ReleaseJob 的 worker。
 		"jobsDone := startJobsWhenReady(jobCtx, &schemaReady, &jobsRunning, worker, scheduler)",

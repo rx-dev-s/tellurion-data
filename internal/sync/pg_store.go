@@ -26,6 +26,10 @@ type pgStore struct {
 	pool *pgxpool.Pool
 	// now 是可注入时钟（排程 next_run 计算用）。
 	now func() time.Time
+	// canceller 是「打断本进程内在飞执行」的接线面（core `SetRunningCanceller`
+	// 的等价物）。nil = 未接线：取消只改行，剩下的靠持有方心跳兜底。
+	// 装配期设置一次，之后并发只读。
+	canceller func(jobID string) bool
 }
 
 // NewPGStore 用连接池构造存储。now 为 nil 时用墙钟。
@@ -280,22 +284,59 @@ func (s *pgStore) FinishJob(ctx context.Context, id, workerID, status string, re
 	return nil
 }
 
-// CancelJob 取消 pending 作业。
+// SetRunningCanceller 注册取消端点用来打断在飞执行体的回调。
+//
+// 与 core `JobService.SetRunningCanceller` 同一形状、同一约束：装配期设置一次，
+// 并发使用后只读。nil 是合法的「不接」——取消仍然改行，跨进程/遗留行由心跳
+// 的 ErrLeaseLost 兜底。
+func (s *pgStore) SetRunningCanceller(fn func(jobID string) bool) {
+	s.canceller = fn
+}
+
+// CancelJob 取消 pending 或 running 的作业。
+//
+// core AUD-49 的两层在这里都必须成立，缺一层就是「接口 200、执行体还在拉」：
+//
+//	① 行必须变成 `cancelled` 且**不能被写回**。本仓靠 FinishJob 的持有权校验
+//	   （worker_id 匹配且仍是 running）做到：取消时同时清掉 worker_id /
+//	   lease_until，原 worker 的进度/成功/失败写全部落空（ErrLeaseLost），
+//	   重试也没机会把行改回 pending。
+//	② 执行体必须真的停。顺序是**先结算行、再打断**：反过来的话，作业可能
+//	   在「信号发出、行还没改」的窗口里正常跑完，取消接口却回一个假失败。
+//	   本进程的句柄靠 canceller 立刻取消；别的进程没有本地句柄，它的下一次
+//	   心跳会因为 worker_id/status 不匹配拿到 ErrLeaseLost 而自行中止。
+//
+// 重复取消 / 已终态：ErrJobNotCancellable（HTTP 409），且不改动既有状态。
 func (s *pgStore) CancelJob(ctx context.Context, id string) error {
+	job, err := s.GetJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	wasRunning := job.Status == StatusRunning
+	if job.Status != StatusPending && !wasRunning {
+		// 已终态（succeeded / failed / cancelled）：取消不该把它改写掉。
+		return ErrJobNotCancellable
+	}
+
 	ct, err := s.pool.Exec(ctx, `
 		UPDATE ingest.sync_jobs
-		SET status = 'cancelled', completed_at = NOW()
-		WHERE id = $1 AND status = 'pending'`, id)
+		SET status = 'cancelled', completed_at = NOW(),
+		    worker_id = NULL, lease_until = NULL
+		WHERE id = $1 AND status IN ('pending', 'running')`, id)
 	if err != nil {
 		return fmt.Errorf("syncjob: cancel job %s: %w", id, err)
 	}
-	if ct.RowsAffected() > 0 {
-		return nil
+	if ct.RowsAffected() == 0 {
+		// 读与写之间被抢先结算（跑完了 / 失败了 / 另一个取消者）：如实报。
+		return ErrJobNotCancellable
 	}
-	if _, err := s.GetJob(ctx, id); err != nil {
-		return err
+
+	if wasRunning && s.canceller != nil {
+		// false = 本进程没有它的在飞执行体（跨进程或上一进程遗留）。行已经
+		// 是 cancelled；持有方会在下一次心跳自行中止，所以这里不是错误。
+		s.canceller(id)
 	}
-	return ErrJobNotCancellable
+	return nil
 }
 
 // RetryJob 把失败的作业重新排队。

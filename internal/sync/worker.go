@@ -34,7 +34,20 @@ type Worker struct {
 	// HeartbeatInterval 是续租间隔；零值用 DefaultHeartbeatInterval。
 	// 测试可调小，生产口径写死（见 store.go 的租约常量）。
 	HeartbeatInterval time.Duration
-	Logger            *log.Logger
+	// Running 是本进程在飞作业的句柄表（core `SetRunningCanceller` 的等价物）。
+	// 装配层创建它，并同时交给队列的 canceller，取消端点才停得住执行体。
+	// nil = 未接线（取消只剩租约兜底）。
+	Running *RunningRegistry
+	Logger  *log.Logger
+}
+
+// Cancel 打断本进程内正在执行的 jobID，返回是否真的找到了在飞执行体。
+//
+// 与 core `WorkerPool.Cancel` 同义：取消端点结算完行之后调用它，才谈得上
+// 「真的停住」。false 不代表失败 —— 作业可能正被另一个进程执行（那边靠心跳
+// 拿 ErrLeaseLost 自行中止），也可能只是个还没开跑的 pending 行。
+func (w *Worker) Cancel(id string) bool {
+	return w.Running.Cancel(id)
 }
 
 // Run 阻塞执行「领取-执行-记账」循环，直到 ctx 结束。
@@ -77,11 +90,14 @@ func (w *Worker) Run(ctx context.Context) {
 
 // runOne 执行一个已领取的作业并写终态。
 //
-// 三条出口：
+// 四条出口：
 //   - 租约丢失（心跳报 ErrLeaseLost）⇒ 中止执行且**不写终态**：行已经归
 //     别人，写了就是两份终态；
 //   - 父 ctx 取消（停机）⇒ `ReleaseJob` 交还：预算未用尽回 pending 供重领，
 //     用尽判 failed（不静默丢）；
+//   - 本进程取消（取消端点 → `RunningRegistry.Cancel`）⇒ 中止执行且**不写
+//     终态**：行已被取消端点结算成 `cancelled`，再写 `failed` 就是把用户的
+//     主动停止记成数据源故障（core AUD-49 的第二层）；
 //   - 正常结束 ⇒ `FinishJob`（带持有权校验）。
 //
 // 写终态失败只记日志：作业行会停在 running，运维能看见「卡住的作业」；
@@ -91,6 +107,14 @@ func (w *Worker) runOne(ctx context.Context, job Job) {
 	logger.Printf("syncjob: worker %s running %s", w.ID, describeJob(job))
 
 	jobCtx, cancelJob := context.WithCancel(ctx)
+	// 登记在飞句柄：取消端点靠它打到这个 goroutine。注销按句柄身份做，
+	// 避免重试后新一轮的句柄被上一轮的收尾摘掉。
+	handle := w.Running.register(job.ID, cancelJob)
+	defer func() {
+		w.Running.unregister(job.ID, handle)
+		cancelJob()
+	}()
+
 	var lost atomic.Bool
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	var watchWG sync.WaitGroup
@@ -105,9 +129,11 @@ func (w *Worker) runOne(ctx context.Context, job Job) {
 	started := time.Now()
 	result, err := w.Runner.Execute(jobCtx, job)
 	elapsed := time.Since(started)
+	// 取「执行结束时」的 jobCtx 状态，早于下面任何一次 cancelJob()：
+	// 它区分「有人在跑的中途把它取消/打断了」与「作业自己跑完/跑挂」。
+	cancelledHere := jobCtx.Err() != nil && ctx.Err() == nil
 	stopWatch()
 	watchWG.Wait()
-	cancelJob()
 
 	if lost.Load() {
 		logger.Printf("syncjob: worker %s lost the lease on %s; not writing a terminal state (another worker owns it now)",
@@ -124,6 +150,15 @@ func (w *Worker) runOne(ctx context.Context, job Job) {
 		}
 		logger.Printf("syncjob: worker %s released %s on shutdown (%s); it will be re-claimed or failed if the retry budget is exhausted",
 			w.ID, job.ID, elapsed)
+		return
+	}
+
+	if cancelledHere {
+		// 行已被取消端点结算成 `cancelled`（它先写库、再打断）。这里写 failed
+		// 会被 FinishJob 的持有权校验拒掉（worker_id 已清空），但连尝试都不该
+		// 有：日志要说明「为什么作业没跑完」，而不是一条 ErrLeaseLost 噪音。
+		logger.Printf("syncjob: worker %s stopped %s because it was cancelled; not writing a terminal state",
+			w.ID, describeJob(job))
 		return
 	}
 

@@ -50,7 +50,12 @@ type JobStore interface {
 	// 只有仍持有该作业（worker_id 匹配且仍是 running）才写得进；
 	// 否则 ⇒ ErrLeaseLost。
 	FinishJob(ctx context.Context, id, workerID, status string, result map[string]any, errMessage string) error
-	// CancelJob 只允许取消 pending；否则 ErrJobNotCancellable。
+	// CancelJob 取消 pending 或 running 的作业；已终态 ⇒ ErrJobNotCancellable。
+	//
+	// running 也允许（core AUD-49 的语义）：行结算成 cancelled 之后，本进程的
+	// 在飞执行体会被 canceller 立刻打断，跨进程的持有者在下一次心跳拿到
+	// ErrLeaseLost 后自行中止 —— 两条腿都不给「接口回 200、执行体还在拉数据」
+	// 留窗口。
 	CancelJob(ctx context.Context, id string) error
 	// RetryJob 把 failed/cancelled 且未超重试上限的作业重新置为 pending。
 	RetryJob(ctx context.Context, id string) error
@@ -82,12 +87,18 @@ type WorkerStore interface {
 	LeaseStore
 }
 
-// FullStore 是 PG 实现暴露的完整能力面：HTTP 面（队列 + 排程）+ 租约面。
+// FullStore 是 PG 实现暴露的完整能力面：HTTP 面（队列 + 排程）+ 租约面 +
+// 「打断本进程在飞执行」的接线面。
 // 进程装配只依赖这一层，再按消费点收窄成 `Store` / `WorkerStore` /
 // `LeaseReaper`。
 type FullStore interface {
 	Store
 	LeaseStore
+	// SetRunningCanceller 注册取消端点用来打断在飞执行体的回调
+	// （等价 core `JobService.SetRunningCanceller`）：返回 false 表示这里没有
+	// 该作业的在飞执行体。nil = 不接（只剩租约兜底）。
+	// 必须在并发使用前设置一次，与取消端点共用同一个 `RunningRegistry`。
+	SetRunningCanceller(fn func(jobID string) bool)
 }
 
 // ScheduleStore 是排程的存储面。

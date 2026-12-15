@@ -449,6 +449,11 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		ID:     workerID,
 		Logger: log.Default(),
 	}
+	// 取消在飞作业（core AUD-49 的等价物）：注册表同时交给 worker（登记句柄）
+	// 与队列的 canceller（打断）。漏了这一跳，`POST /api/sync/jobs/{id}/cancel`
+	// 只改行、执行体继续对着上游拉数据。
+	worker.Running = syncjob.NewRunningRegistry()
+	queue.SetRunningCanceller(worker.Cancel)
 	scheduler := &syncjob.Scheduler{Store: queue, Logger: log.Default()}
 	// 过期租约回收（DATA-GRACEFUL-SHUTDOWN）：`NewPGStore` 的静态类型已含
 	// `LeaseReaper`，装配期即保证回收循环不会落空。

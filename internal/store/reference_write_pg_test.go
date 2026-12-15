@@ -656,3 +656,85 @@ func TestReferenceWriter_PG_UpsertDailyBasicIsIdempotentAndKeepsNulls(t *testing
 	_, err = writer.UpsertDailyBasic(ctx, []store.DailyBasic{{Symbol: "600036.SH"}})
 	require.Error(t, err)
 }
+
+// 市场活跃度（2026-12-16，DATA-MARKET-ACTIVITY）：`(symbol, trade_date, source)`
+// 唯一键去重、同参数重跑逐字节不变、缺失列落 NULL 且不擦旧值、`as_of` 刷新。
+//
+// 为什么需要真库腿：`ON CONFLICT (symbol, trade_date, source)` 依赖 DDL 的
+// 唯一约束真实存在，`COALESCE(EXCLUDED.x, a.x)` 的别名写法只有真库能证明。
+func TestReferenceWriter_PG_UpsertMarketActivityIsIdempotentAndKeepsNulls(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	turnover, turnoverF, volRatio := 1.5, 2.5, 3.5
+	row := store.MarketActivity{
+		Symbol: "600519.SH", TradeDate: day,
+		TurnoverRate: &turnover, TurnoverRateF: &turnoverF, VolumeRatio: &volRatio,
+		Source: "tushare", AsOf: asOf,
+	}
+
+	written, err := writer.UpsertMarketActivity(ctx, []store.MarketActivity{row})
+	require.NoError(t, err)
+	assert.Equal(t, 1, written)
+
+	rowHash := func() string {
+		var h string
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT md5(row_to_json(a)::text) FROM "+scratch+".market_activity a").Scan(&h))
+		return h
+	}
+	first := rowHash()
+
+	// 同参数重跑：行数不增加、内容逐字节不变。
+	written, err = writer.UpsertMarketActivity(ctx, []store.MarketActivity{row})
+	require.NoError(t, err)
+	assert.Equal(t, 1, written)
+	assert.Equal(t, first, rowHash(), "same-parameter rerun must be byte-identical (idempotent upsert)")
+
+	var count int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".market_activity").Scan(&count))
+	assert.Equal(t, 1, count, "unique key must dedupe, not append")
+
+	// 第二轮：只给新 turnover_rate 与新 as_of；另两列本轮没给，不许被擦掉。
+	newTurnover := 9.9
+	newAsOf := asOf.Add(time.Hour)
+	written, err = writer.UpsertMarketActivity(ctx, []store.MarketActivity{{
+		Symbol: "600519.SH", TradeDate: day, TurnoverRate: &newTurnover,
+		Source: "tushare", AsOf: newAsOf,
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, written)
+
+	var (
+		gotTurnover, gotTurnoverF, gotVolRatio *float64
+		gotAsOf                                time.Time
+	)
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT turnover_rate, turnover_rate_f, volume_ratio, as_of FROM "+scratch+
+			".market_activity WHERE symbol = '600519.SH' AND trade_date = $1 AND source = 'tushare'", day).
+		Scan(&gotTurnover, &gotTurnoverF, &gotVolRatio, &gotAsOf))
+	require.NotNil(t, gotTurnover)
+	assert.InDelta(t, 9.9, *gotTurnover, 1e-9, "non-NULL turnover_rate must overwrite")
+	require.NotNil(t, gotTurnoverF)
+	assert.InDelta(t, 2.5, *gotTurnoverF, 1e-9, "NULL turnover_rate_f must not erase the stored value")
+	require.NotNil(t, gotVolRatio)
+	assert.InDelta(t, 3.5, *gotVolRatio, 1e-9, "NULL volume_ratio must not erase the stored value")
+	assert.True(t, gotAsOf.Equal(newAsOf), "as_of must reflect the latest observation, got %s", gotAsOf)
+
+	// 空 symbol / 零交易日 / 空 source / 零 as_of 全部拒写。
+	for i, bad := range []store.MarketActivity{
+		{Symbol: "", TradeDate: day, Source: "tushare", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: time.Time{}, Source: "tushare", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: day, Source: " ", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: day, Source: "tushare"},
+	} {
+		_, err := writer.UpsertMarketActivity(ctx, []store.MarketActivity{bad})
+		require.Error(t, err, "invalid row %d must be rejected", i)
+	}
+}

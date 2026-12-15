@@ -1,14 +1,15 @@
 package syncjob
 
 // 参考数据同步：`stocks` / `trading_calendar` / `index_constituents` /
-// `index_constituents_history` / `fundamentals` / `daily_basic` / `index_daily`。
+// `index_constituents_history` / `fundamentals` / `daily_basic` / `index_daily` /
+// `market_activity`。
 //
 // 为什么旁路 ETL：见 `internal/store/reference_write.go` 的头注释。这些表
-// 是 C 集参照数据（`index_daily` 是 B 集：有 `as_of` 锚点、无 `visible_at`），
-// 没有 visible_at 锚点，走不了
+// 是 C 集参照数据（`index_daily` / `market_activity` 是 B 集：有 `as_of` 锚点、
+// 无 `visible_at`），没有 visible_at 锚点，走不了
 // `FetchRequestFromParams → Pipeline → BulkInsert` 那条链。
 //
-// 作业类型因此是七个**保留字面值**：
+// 作业类型因此是八个**保留字面值**：
 //
 //	`stocks`                     → FetchStocks + UpsertStocks
 //	`trading_calendar`           → FetchTradeCalendar + UpsertTradingDays
@@ -17,14 +18,16 @@ package syncjob
 //	`fundamentals`               → FetchFundamentalsRange + UpsertFundamentals
 //	`daily_basic`                → FetchDailyBasicRange + UpsertDailyBasic
 //	`index_daily`                → FetchIndexDaily + UpsertIndexDaily（2026-12-13 从 core 迁入）
+//	`market_activity`            → FetchDailyBasic + UpsertMarketActivity（2026-12-16，
+//	                               B 集活跃度；与 `daily_basic` 估值腿分开）
 //
 // 判定发生在 `Runner.Execute` 的最前面；命中即走本文件，不经过
 // `FetchRequestFromParams` 的 data_type 一致性校验（那层只属于点位管线）。
 // 注意 `fundamentals` / `daily_basic` / `index_daily` 与 data_type 同名：
-// 参考腿优先，点位管线永远拿不到它们。`daily_basic` 原本的 B 集活跃度写面本就
-// 挂起（`market_activity` 在 `writeExcludedTypes` 里被拒，db-schema §9.2），
-// 因此不存在「两条腿抢同一字面值」的活跃路径；`index_daily` 同理（B 集，
-// `writeExcludedTypes` 拒收点位管线）。
+// 参考腿优先，点位管线永远拿不到它们。`market_activity` 与活跃度 data_type
+// （`daily_basic`）不是同一字面值：前者是作业类型，后者自 2026-12-16 起在
+// 点位写面报「未映射」（`writeExcludedTypes` 已移出），不存在两条腿抢同一
+// 字面值的活跃路径。
 
 import (
 	"context"
@@ -32,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 
 	"tellurion-data/internal/ingest"
@@ -48,6 +52,10 @@ const (
 	JobTypeFundamentals             = "fundamentals"
 	JobTypeDailyBasic               = "daily_basic"
 	JobTypeIndexDaily               = "index_daily"
+	// JobTypeMarketActivity 写 `market.market_activity`（B 集：`as_of` 锚点）。
+	// 取数是**全市场单日截面**（`FetchDailyBasic`），与 `daily_basic` 估值腿
+	// （逐票区间）是两条独立作业。
+	JobTypeMarketActivity = "market_activity"
 )
 
 // IsReferenceJobType 判断一个 job_type 是否属于参考数据腿。
@@ -55,7 +63,7 @@ func IsReferenceJobType(jobType string) bool {
 	switch jobType {
 	case JobTypeStocks, JobTypeTradingCalendar, JobTypeIndexConstituents,
 		JobTypeIndexConstituentsHistory, JobTypeFundamentals, JobTypeDailyBasic,
-		JobTypeIndexDaily:
+		JobTypeIndexDaily, JobTypeMarketActivity:
 		return true
 	default:
 		return false
@@ -71,6 +79,8 @@ type ReferenceTransport interface {
 	FetchFundamentalsRange(ctx context.Context, symbol, startPeriod, endPeriod string) ([]market.Fundamental, error)
 	FetchDailyBasicRange(ctx context.Context, symbol, startDate, endDate string) ([]ingest.DailyBasic, error)
 	FetchIndexDaily(ctx context.Context, tsCode, startDate, endDate string) ([]market.IndexDaily, error)
+	// FetchDailyBasic 取某交易日的**全市场**活跃度截面（`market_activity`）。
+	FetchDailyBasic(ctx context.Context, tradeDate string) ([]domain.MarketActivity, error)
 }
 
 // ReferenceWriter 是参考数据的写面（`*store.ReferenceWriter` 满足）。
@@ -84,6 +94,7 @@ type ReferenceWriter interface {
 	UpsertFundamentals(ctx context.Context, rows []market.Fundamental) (int, error)
 	UpsertDailyBasic(ctx context.Context, rows []store.DailyBasic) (int, error)
 	UpsertIndexDaily(ctx context.Context, rows []store.IndexDaily) (int, error)
+	UpsertMarketActivity(ctx context.Context, rows []store.MarketActivity) (int, error)
 }
 
 // ReferenceRunner 执行参考数据作业。
@@ -122,6 +133,8 @@ func (r *ReferenceRunner) Execute(ctx context.Context, job Job) (ingest.ProcessR
 		return r.syncDailyBasic(ctx, job)
 	case JobTypeIndexDaily:
 		return r.syncIndexDaily(ctx, job)
+	case JobTypeMarketActivity:
+		return r.syncMarketActivity(ctx, job)
 	default:
 		return ingest.ProcessResult{}, fmt.Errorf("%w: %q is not a reference job type", ErrInvalidParams, job.JobType)
 	}
@@ -466,6 +479,79 @@ func (r *ReferenceRunner) syncIndexDaily(ctx context.Context, job Job) (ingest.P
 		Persisted: written,
 	}, nil
 }
+
+// syncMarketActivity 按交易日区间逐日取**全市场**活跃度截面并 upsert。
+//
+// 参数全部必填：`start_date` / `end_date`（**交易日**区间）。不给默认窗口的
+// 理由同 `syncDailyBasic`：静默截断等于让作业「成功但少数据」。
+//
+// 逐日取数（不传区间）：Tushare `daily_basic` 单次上限 6000 行，全市场单日
+// 约 5.5–5.6 千行；跨日区间上限未文档化，可能静默截断。节假日/非交易日上游
+// 返回空 ⇒ 当天没有行，不是失败（整段都是空也照常返回 0/0）。
+//
+// 写面按 `(symbol, trade_date, source)` upsert：重跑不产生重复行，NULL 不擦
+// 已有值（`ReferenceWriter.UpsertMarketActivity`）。`as_of` 由传输层填成
+// 「本次观测时刻」（B 集的可见锚点），缺失 `source` 时回落到作业的源名。
+func (r *ReferenceRunner) syncMarketActivity(ctx context.Context, job Job) (ingest.ProcessResult, error) {
+	start, err := dateField(job.Params, "start_date")
+	if err != nil {
+		return ingest.ProcessResult{}, err
+	}
+	end, err := dateField(job.Params, "end_date")
+	if err != nil {
+		return ingest.ProcessResult{}, err
+	}
+	if start.IsZero() || end.IsZero() {
+		return ingest.ProcessResult{}, fmt.Errorf("%w: start_date and end_date (trade dates) are required", ErrInvalidParams)
+	}
+	if end.Before(start) {
+		return ingest.ProcessResult{}, fmt.Errorf("%w: end_date %s is before start_date %s",
+			ErrInvalidParams, end.Format("2006-01-02"), start.Format("2006-01-02"))
+	}
+	if int(end.Sub(start).Hours()/24)+1 > marketActivityMaxSpanDays {
+		return ingest.ProcessResult{}, fmt.Errorf(
+			"%w: range %s..%s exceeds %d calendar days (shard the request)",
+			ErrInvalidParams, start.Format("2006-01-02"), end.Format("2006-01-02"), marketActivityMaxSpanDays)
+	}
+
+	rows := make([]store.MarketActivity, 0, 1024)
+	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+		batch, err := r.Transport.FetchDailyBasic(ctx, d.Format("20060102"))
+		if err != nil {
+			return ingest.ProcessResult{}, fmt.Errorf("reference market activity: fetch %s: %w",
+				d.Format("2006-01-02"), err)
+		}
+		for _, row := range batch {
+			source := row.Source
+			if source == "" {
+				source = r.source()
+			}
+			rows = append(rows, store.MarketActivity{
+				Symbol:        row.Symbol,
+				TradeDate:     row.TradeDate,
+				TurnoverRate:  row.TurnoverRate,
+				TurnoverRateF: row.TurnoverRateF,
+				VolumeRatio:   row.VolumeRatio,
+				Source:        source,
+				AsOf:          row.AsOf,
+			})
+		}
+	}
+	written, err := r.Writer.UpsertMarketActivity(ctx, rows)
+	if err != nil {
+		return ingest.ProcessResult{}, fmt.Errorf("reference market activity: persist: %w", err)
+	}
+	return ingest.ProcessResult{
+		DataType:  job.JobType,
+		Source:    r.source(),
+		Fetched:   len(rows),
+		Persisted: written,
+	}, nil
+}
+
+// marketActivityMaxSpanDays 是单次作业允许的日历日跨度上限（见 syncMarketActivity）。
+// 与 `ingest.dailyBasicMaxSpanDays` 同值：那一侧守点位管线，这一侧守作业。
+const marketActivityMaxSpanDays = 400
 
 // indexDailyMaxSpanDays 是单次作业允许的日历日跨度上限（见 syncIndexDaily）。
 const indexDailyMaxSpanDays = 400

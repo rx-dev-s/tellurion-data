@@ -244,8 +244,10 @@ var writeSpecs = map[string]writeSpec{
 //
 // `fundamentals` 于 2026-11-12 移出本表：它已改由参考数据腿认领
 // （`ReferenceRunner.syncFundamentals`），不再是点位写面的类型。
+// `daily_basic`（活跃度 data_type）于 2026-12-16 移出本表：`market_activity`
+// 已由参考数据腿 `market_activity` 认领（`ReferenceRunner.syncMarketActivity`
+// → `ReferenceWriter.UpsertMarketActivity`），点位管线对它报「未映射」。
 var writeExcludedTypes = map[string]string{
-	"daily_basic":  "market_activity",    // B 集：as_of，走 daily_basic 同步腿
 	"macro_series": "quant.macro_series", // B 集：as_of，走 macro 同步腿
 	// 指数日线（2026-12-13 迁入）：B 集（as_of 锚点、无 visible_at），写面是
 	// 参考数据腿 `index_daily`（`ReferenceWriter.UpsertIndexDaily`）。

@@ -119,7 +119,7 @@ verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/sche
 | `sectors` / `stock_sector_map` | 行业与成分映射 |
 | `limit_up_pool` / `top_list` / `capital_flow` / `hot_search` / `realtime_quote` | 涨停池 / 龙虎榜 / 资金流 / 热搜 / 实时快照 |
 | `news` / `announcements` | 新闻 / 公告 |
-| `market_activity` | 市场活跃度 |
+| `market_activity` | 市场活跃度（换手率 / 自由流通换手率 / 量比）；B 集，`as_of` 是可见锚点。写者 = `store.ReferenceWriter.UpsertMarketActivity`（作业 `market_activity`，2026-12-16，`DATA-MARKET-ACTIVITY`） |
 | `daily_basic` | **行情面估值截面**（`pe` / `pe_ttm` / `pb` / `ps` / `ps_ttm` / `dv_ratio` / `total_mv` / `circ_mv`），主键 `(ts_code, trade_date)`；PIT 判据是 `trade_date`（收盘后可见），与财报表的 `available_date` 分表，见 ADR-0012 追加节 |
 | `quant.sw_industry_tree` / `quant.industry_vitality` | 申万行业树 / 行业活力（**已在 `quant` 前缀下**） |
 | `quant.supply_chain_edge` / `quant.etf_constituent` / `quant.macro_series` | 产业链边 / ETF 成分 / 宏观序列 |
@@ -287,7 +287,7 @@ verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/sche
 | `trading_calendar` | `tellurion:pkg/storage/calendar.go:21`（`SaveTradingCalendarEntry`）、`:43`（`SaveTradingCalendarBatch`） | **补写者** | 按 §6.2 属 C 集：它是 `calendar_hash` 的输入、不是观测流，**不补 `visible_at`**；补写者不等于加列 |
 | `index_constituents` | ~~`tellurion:pkg/storage/cache.go:383`（`SaveIndexConstituentBatch`）~~ | ✅ **已接管（2026-11-12，DATA-INDEX-CONSTITUENTS；2026-11-30 补历史区间，`DATA-INDEX-CONSTITUENTS-HISTORY`）** | 写者 = `store.ReferenceWriter.AdvanceIndexConstituents`（作业 `index_constituents`，最新一期快照增量推进）+ `ReplaceIndexConstituentHistory`（作业 `index_constituents_history`，多期快照差分后整段替换）；口径与 PIT 边界见 §9.6 |
 | `market.index_daily` | ~~`tellurion:pkg/storage/index_daily.go:31`（`saveIndexDailySQL`）~~ | ✅ **已接管（2026-12-13，`DATA-INDEX-DAILY-MIGRATION`）** | 本仓拥有：DDL 在 `internal/schema/market.go`（复刻 core Migration 057 形状），写者 `store.ReferenceWriter.UpsertIndexDaily`（作业 `index_daily`），读面 `GET /declared/index_daily`。原裁决 ⑰（归 core）已随迁移失效；core 侧删旧 DDL / 写函数 / `internal/repoguard` 的 ⑰ 例外守卫，以及撤销裁决 ⑰ 的 ODR，属跨仓另立 task |
-| `market_activity` | `tellurion:pkg/storage/market_activity.go:35`（`saveMarketActivitySQL`） | **补写者** | B 集：写者是 core 的 `daily_basic` 同步腿（不经 `BulkInsert`）；收编那条腿时由本仓补写者接管 |
+| `market_activity` | ~~`tellurion:pkg/storage/market_activity.go:35`（`saveMarketActivitySQL`）~~（文件已随 core 数据面退役删除） | ✅ **已接管（2026-12-16，`DATA-MARKET-ACTIVITY`）** | 写者 = `store.ReferenceWriter.UpsertMarketActivity`（作业 `market_activity`：逐交易日取 Tushare `daily_basic` 的全市场活跃度截面，按 `(symbol, trade_date, source)` upsert）；B 集（`as_of` 锚点、无 `visible_at`），点位管线仍拒（`daily_basic` 已移出 `writeExcludedTypes`，报 `ErrUnmappedDataType`） |
 | `ingest.raw` | ~~`tellurion:pkg/storage/ingest_raw.go:62`（`SaveRawIngest`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-12，ADR-0010）** | 本仓 `store.EvidenceStore` 独占写读（`POST /api/ingest/raw` / `GET /api/evidence[/{content_hash}]`）；落库前脱敏、保留期清理见 §9.5；core 只做读反代 |
 | `sync_jobs` | ~~`tellurion:pkg/storage/sync_jobs.go:15`（`CreateSyncJob`）、`:107`（`UpdateSyncJobIfStatus`）、`:173`（`DeleteSyncJob`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-10，X1c）** | 本仓 `internal/sync.NewPGStore` 独占读写（`FOR UPDATE SKIP LOCKED` 领取、`FinishJob` 写终态）；`/api/sync/jobs*` 是唯一入口 |
 | `sync_schedules` | ~~`tellurion:pkg/storage/sync_jobs.go:230`（`CreateSyncSchedule`）、`:326`（`UpdateSyncSchedule`）、`:346`（`DeleteSyncSchedule`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-10，X1c）** | 本仓 `internal/sync` 的 Scheduler（30s 扫 due + `EnqueueFromSchedule` 单事务入队并推进 `next_run_at`） |
@@ -349,13 +349,12 @@ verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/sche
 
 > 参考数据的解析契约（`stock_basic` / `trade_cal` 字段形状、缺列 fail-closed）由 `internal/sync/reference_contract_test.go` + `testdata/*.json` 钉住；2026-11-11 已用 `TUSHARE_TOKEN` 线上核对（L 5580 行 / D 343 行 / `trade_cal` 4 列），**未**走过生产部署后的作业级写入。
 
-### 9.2 零写者的表（3 张存量 + 3 张合约模型表 + 4 张宽度补项表 + 1 张隔夜指标表 + 1 张哨兵；均为「挂起」，见 ADR-0008 / ADR-050 / D-15 / D-20）
+### 9.2 零写者的表（2 张存量 + 3 张合约模型表 + 4 张宽度补项表 + 1 张隔夜指标表 + 1 张哨兵；均为「挂起」，见 ADR-0008 / ADR-050 / D-15 / D-20）
 
 | 表 | 本仓写者 | 本仓读方 | 处置（2026-11-12） |
 |---|---|---|---|
 | `market.dividends` | 无 | 无 | ⏸ 挂起：无消费者、无 connector。重开 = 公司行为/复权消费方出现 |
 | `market.splits` | 无 | 无 | ⏸ 挂起：同上 |
-| `market.market_activity` | 无 | 无 | ⏸ 挂起：B 集（`as_of` 语义）；`daily_basic` 传输可取数但写面被 `writeExcludedTypes` 排除，补 B 集写者属另一设计。重开 = B 集读消费者出现 |
 | `market.contracts` | 无 | 无 | ⏸ 挂起（2026-12-01，ADR-050 / D-14 只落模型与 DDL；D-16 只落四类新资产声明与缺主数据拒收）。重开 = 合约主数据写面开工 |
 | `market.term_structure_points` | 无 | 无 | ⏸ 挂起：同上。重开 = 期限结构取数腿开工 |
 | `market.clause_states` | 无 | 无 | ⏸ 挂起：同上。重开 = D-19 治理事件源开工（条款证据链） |
@@ -366,6 +365,7 @@ verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/sche
 | `market.overnight_indicators` | 无 | 无 | ⏸ 挂起（2026-12-01，D-20 只落表与可见性口径，见 §1.8）。重开 = 隔夜指标取数与写面开工 |
 | `ingest.data_migrations` | 仅 `schema.BackfillStatements()` 哨兵（`-tags backfill`，运维执行） | 回填 guard | 不是日常写者，不计入上表 |
 
+> `market.market_activity` 已于 2026-12-16 移出本表（`DATA-MARKET-ACTIVITY`：写者 = `store.ReferenceWriter.UpsertMarketActivity`，作业 `market_activity`；B 集 `as_of` 锚点，见 §7 与 `dataflow.md` §2 参考数据腿）。
 > `market.index_constituents` 已于 2026-11-12 移出本表（重开 `DATA-INDEX-CONSTITUENTS`；2026-11-30 起写者为 `AdvanceIndexConstituents` + `ReplaceIndexConstituentHistory`，见 §9.1 与 §9.6）。
 > `ingest.raw` 已移出本表：2026-11-12 起由本仓证据归档面接管（ADR-0010，见 §9.1 与 §9.5）。
 
@@ -384,8 +384,8 @@ verified-by: 2026-12-13 `market.index_daily` 迁入本仓：DDL（`internal/sche
 ### 9.4 结论
 
 - **G3 ①「唯一 writer 变成本仓」成立**：core 非测试代码对 `market.*` / `ingest.*` 的写点 = 0（`market.index_daily` 已于 2026-12-13 迁入本仓；core 侧旧 DDL / 写函数 / ⑰ 守卫的删除属跨仓另一 task，见 §7）。
-- **零写者已从 7 张降到 3 张**：`stocks` / `trading_calendar` 补了参考数据写者（ADR-0008），`ingest.raw` 由证据归档面接管（ADR-0010），`index_constituents` 由指数成分腿接管（2026-11-12，§9.6）；剩余 `dividends` / `splits` / `market_activity` 登记为 **⏸ 挂起**（各带重开条件，不计开放项），不再有「无归属」的零写者。2026-12-01 起 `contracts` / `term_structure_points` / `clause_states` 三张 ADR-050 模型表同样是 **⏸ 挂起**（D-14 只落模型与 DDL，写面归 D-16/D-19）；同日 D-15 的四张宽度补项表（`margin_trading` / `share_unlock` / `share_pledge` / `etf_shares`）也只落表列与声明字段，同样 **⏸ 挂起**（取数与写面另单）。
-- **读方覆盖**：9 张业务表 + 2 张作业表有本仓读端点（`ohlcv_daily_qfq` / `ohlcv_minute` / `stocks` / `trading_calendar` / `index_constituents` / `ingest.raw` / `sync_jobs` / `sync_schedules`）；其余 15 张中 11 张只写不读、3 张挂起零写零读、1 张回填哨兵；新增的 `market.stock_fundamentals` 与 `market.daily_basic` 也**只写不读**（core 切读前，2026-11-12，ADR-0012）。
+- **零写者已从 7 张降到 2 张**：`stocks` / `trading_calendar` 补了参考数据写者（ADR-0008），`ingest.raw` 由证据归档面接管（ADR-0010），`index_constituents` 由指数成分腿接管（2026-11-12，§9.6），`market_activity` 由活跃度作业接管（2026-12-16，`DATA-MARKET-ACTIVITY`）；剩余 `dividends` / `splits` 登记为 **⏸ 挂起**（各带重开条件，不计开放项），不再有「无归属」的零写者。2026-12-01 起 `contracts` / `term_structure_points` / `clause_states` 三张 ADR-050 模型表同样是 **⏸ 挂起**（D-14 只落模型与 DDL，写面归 D-16/D-19）；同日 D-15 的四张宽度补项表（`margin_trading` / `share_unlock` / `share_pledge` / `etf_shares`）也只落表列与声明字段，同样 **⏸ 挂起**（取数与写面另单）。
+- **读方覆盖**：9 张业务表 + 2 张作业表有本仓读端点（`ohlcv_daily_qfq` / `ohlcv_minute` / `stocks` / `trading_calendar` / `index_constituents` / `ingest.raw` / `sync_jobs` / `sync_schedules`）；其余 15 张中 12 张只写不读（含 2026-12-16 起有写者、仍无本仓读端点的 `market.market_activity`）、2 张挂起零写零读、1 张回填哨兵；新增的 `market.stock_fundamentals` 与 `market.daily_basic` 也**只写不读**（core 切读前，2026-11-12，ADR-0012）。
 - **X1d 物理 `SET SCHEMA` + `visible_at` 回填已在本机实例执行（2026-11-10）**：X1d 当时搬迁 22 张目标表；此后新增（3 张参考/估值表 + 3 张 ADR-050 合约模型表 + 4 张 D-15 宽度补项表 + 1 张 D-20 隔夜指标表 + 2026-12-06 M0 `universe_specs` 1 张 + 2026-12-13 F5-a 财报修订账本 1 张 + 2026-12-13 `market.index_daily` 1 张，以 §1 表清单为准），当前 `TableNames()` 为 **36 张**（4 `ingest` + 32 `market`），`public` 归 0、A 集 NULL 归 0、哨兵 12、幂等复跑通过（`docs/archive/x1d-local-replay-2026-11-10.md`）；未接触远端/生产库。
 
 ### 9.5 `ingest.raw` 证据归档面口径（2026-11-12，ADR-0010）

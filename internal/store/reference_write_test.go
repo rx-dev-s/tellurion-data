@@ -370,3 +370,80 @@ func TestReferenceWriter_AdvanceIndexConstituentsValidatesInput(t *testing.T) {
 		t.Fatalf("invalid input must fail before opening a transaction (begin=%d)", db.beginCalls)
 	}
 }
+
+// market_activity 写面（2026-12-16，DATA-MARKET-ACTIVITY）：按
+// `(symbol, trade_date, source)` upsert；nil 活跃度写 SQL NULL、显式 0 原样写 0；
+// 空数据是 no-op（连事务都不开）。
+func TestReferenceWriter_UpsertMarketActivityShapes(t *testing.T) {
+	w, db := newReferenceWriterForTest(t, "market")
+	ctx := context.Background()
+
+	written, err := w.UpsertMarketActivity(ctx, nil)
+	if err != nil || written != 0 {
+		t.Fatalf("empty batch = (%d, %v), want (0, nil)", written, err)
+	}
+	if db.beginCalls != 0 {
+		t.Fatalf("empty batch must not open a transaction (begin=%d)", db.beginCalls)
+	}
+
+	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	zero := 0.0
+	written, err = w.UpsertMarketActivity(ctx, []MarketActivity{{
+		Symbol: "600519.SH", TradeDate: day, TurnoverRate: &zero,
+		Source: "tushare", AsOf: asOf,
+	}})
+	if err != nil || written != 1 {
+		t.Fatalf("upsert = (%d, %v), want (1, nil)", written, err)
+	}
+	if db.beginCalls != 1 || !db.tx.committed || db.tx.rolledBack {
+		t.Fatalf("tx state: begin=%d committed=%t rolledBack=%t", db.beginCalls, db.tx.committed, db.tx.rolledBack)
+	}
+	sql := db.tx.execs[0]
+	for _, want := range []string{
+		"INSERT INTO market.market_activity",
+		"ON CONFLICT (symbol, trade_date, source) DO UPDATE SET",
+		"COALESCE(EXCLUDED.turnover_rate, a.turnover_rate)",
+		"COALESCE(EXCLUDED.turnover_rate_f, a.turnover_rate_f)",
+		"COALESCE(EXCLUDED.volume_ratio, a.volume_ratio)",
+		"as_of           = EXCLUDED.as_of",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("sql missing %q: %s", want, sql)
+		}
+	}
+	args := db.tx.args[0]
+	if args[0] != "600519.SH" {
+		t.Fatalf("symbol arg = %v", args[0])
+	}
+	if got := args[1].(time.Time).Format("2006-01-02"); got != "2026-12-10" {
+		t.Fatalf("trade_date arg = %s", got)
+	}
+	if args[2] != 0.0 {
+		t.Fatalf("explicit 0 turnover_rate must be written as 0, got %v", args[2])
+	}
+	if args[3] != nil || args[4] != nil {
+		t.Fatalf("nil activity values must become SQL NULL, got %v / %v", args[3], args[4])
+	}
+	if args[5] != "tushare" {
+		t.Fatalf("source arg = %v", args[5])
+	}
+	if got := args[6].(time.Time); !got.Equal(asOf) {
+		t.Fatalf("as_of arg = %s", got)
+	}
+
+	bad := []MarketActivity{
+		{Symbol: "", TradeDate: day, Source: "tushare", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: time.Time{}, Source: "tushare", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: day, Source: "  ", AsOf: asOf},
+		{Symbol: "600519.SH", TradeDate: day, Source: "tushare"},
+	}
+	for i, row := range bad {
+		if _, err := w.UpsertMarketActivity(ctx, []MarketActivity{row}); err == nil {
+			t.Fatalf("invalid row %d must be rejected", i)
+		}
+	}
+	if db.beginCalls != 1 {
+		t.Fatalf("invalid input must fail before opening a transaction (begin=%d)", db.beginCalls)
+	}
+}

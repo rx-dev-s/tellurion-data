@@ -267,10 +267,20 @@ func unitSuffix(unit string) string {
 // EvaluateQuality 按统一检查表判定一批数据：全通过返回 nil，任一项不合格返回
 // `*QualityGateError`（errors.Is 可判 `ErrQualityGate`）。
 //
-// ⚠️ 未接线（E2 裁决，2026-12-12）：本仓当前**没有任何生产调用方**——入库管线
-// 尚未在写库前调用它。本函数与其单测只证明「判定逻辑本身正确」，**不得**作为
-// 「入库质量门已生效」的关闭证据。接线点与重开条件见 tellurion-data
-// `docs/TASKS.md` 的 E2 条目。
+// ⚠️ not_evaluated（CORE-V2-GATES-UNWIRED 裁决，2026-12-15）：本仓今天**仍无生产
+// 调用方**，且这不是「忘了接线」而是「接不上」——七项检查里 3 项在现有两条生产
+// 写路径（`POST /ingest/points` 投点、sync 作业 `ETLPipeline.Process`）上都没有
+// 可测输入：
+//   - **复权一致**需要 `market.adjust_baseline_changes` 账本，写路径不读它；
+//   - **跨源一致**需要 `normalize.Reconcile` 的冲突裁决留痕，写路径不产出它；
+//   - **覆盖率**需要「应有 universe × 交易日」的期望集，写路径不知道票池。
+//
+// 因此**禁止**用零值兜底把未判伪装成 pass：零值里 `Coverage=0` 会让整批被拒
+// （AtLeast 0.95 不过），其余三项零值却会「假通过」——两种都是编造的默认值。
+// 本函数与其单测只证明「给定真实七项实测值时判定逻辑正确」，**不得**作为「入库
+// 质量门已生效」的关闭证据。接线点 = 补齐上述三类账本输入后由作业链在写库前
+// 调用（重开条件见 tellurion-data `docs/TASKS.md` 的 E2 条目）。
+// 反证：`TestQualityGate_NotEvaluatedCannotPass` 钉住「未测输入不能变成 pass」。
 //
 // 检查表是唯一口径来源：本函数不持有任何阈值。表加项而 `QualityMetrics` 没跟上时
 // 直接报错（开发期错误），不让「新项默认通过」混过去。

@@ -142,3 +142,19 @@ func TestQualityGate(t *testing.T) {
 		assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), *gated[0].VisibleAt)
 	})
 }
+
+// TestQualityGate_NotEvaluatedCannotPass 钉住 CORE-V2-GATES-UNWIRED 的 not_evaluated
+// 裁决：本仓两条生产写路径都缺三类可测输入（复权账本 / 跨源裁决留痕 / universe
+// 覆盖率），这条门禁因此暂无生产调用方。反证——「什么都没测」的零值 QualityMetrics
+// 不得被读成「七项全过」：覆盖率是「越大越好」项，0 实测必然不过，正是它挡住
+// 「零值 = 默认通过」这条最危险的伪装。
+func TestQualityGate_NotEvaluatedCannotPass(t *testing.T) {
+	err := EvaluateQuality("batch:none", QualityMetrics{})
+	require.Error(t, err, "未测输入（零值）不得被当成 pass")
+	assert.ErrorIs(t, err, ErrQualityGate)
+
+	var gateErr *QualityGateError
+	require.True(t, errors.As(err, &gateErr))
+	assert.Contains(t, err.Error(), string(catalog.ItemCoverage),
+		"零值必须由覆盖率（AtLeast）挡住，否则未测输入会被静默读成通过")
+}

@@ -120,10 +120,18 @@ func (r ConsistencyReport) Markdown() string {
 
 // AuditConsistency 按标的×交易日抽样比对湖与宽表两态的内容 hash。
 //
-// ⚠️ 未接线（E2 裁决，2026-12-12）：本仓当前**没有任何生产调用方**——一致性
-// 审计尚未挂到发布/巡检链路上。本函数与其单测只证明「比对逻辑本身正确」，
-// **不得**作为「一致性审计已生效」的关闭证据。接线点与重开条件见
-// tellurion-data `docs/TASKS.md` 的 E2 条目。
+// ⚠️ not_evaluated（CORE-V2-GATES-UNWIRED 裁决，2026-12-15）：本仓今天**仍无生产
+// 调用方**，且属于「接不上」而非「忘了接」——抽检需要**同时**取出同一批键的
+// 湖侧行（`internal/lake.ReadHeap` 读回 Parquet 分区）与宽表侧行（`internal/store`
+// 读），再折算成同一 `ConsistencyRow.Payload` 形状比对。现有生产链路里没有一条
+// 把这两个物化态按同键对取的地方：湖有写（promotion）与 manifest 读，
+// 宽表有读写，但二者**从未在同一处被组装成抽检输入**，也没有发布/巡检端点会触发
+// 抽检。缺输入就只能靠编造两侧行，那是假证据。
+//
+// 本函数与其单测只证明「给定两侧真实行时比对逻辑正确」，**不得**作为「两态一致性
+// 审计已生效」的关闭证据。接线点 = 新增一条巡检作业/端点，从湖与宽表按同键取行
+// 并在此比对（重开条件见 tellurion-data `docs/TASKS.md` 的 E2 条目）。
+// 反证：`TestConsistencyAudit_OneSidedInputIsNotAPass` 钉住「缺一侧不等于一致」。
 //
 // 不一致时返回携带完整报告的错误（errors.Is 可判 ErrConsistencyMismatch）；
 // 报告本身始终返回，调用方可以据此落证据。配置/输入错误返回 ErrConsistencyConfig
